@@ -993,3 +993,20 @@ static void test_pvehk_menu_conversation(void) {
     printf("seating menu and conversation: another player's conversation kept on every client, the seated player's own "
            "cancelled on every client, else as before PASS\n");
 }
+/* The undock key's "Fast Travel To" menu (lockstep_pilot_death.h pvehk_menu_site, 12 Dec): 71b190's call is a site, a
+ * person's own key and the UI's callers are not; slot 1's key (outside any scope) opens it on client 1 only. */
+static void test_pvehk_menu_undock(void) {
+    const unsigned scope_was=pstk_scope_slot,capture_was=pstk_capture_slot;const int conv_was=pvehk_menu_conv;
+    assert(pvehk_menu_site(0x71b514u));                                   /* after 71b190's call at 0x71b50f */
+    assert(!pvehk_menu_site(PVEHK_MENU_UNDOCK) && !pvehk_menu_site(PVEHK_MENU_UNDOCK_END));
+    assert(pvehk_menu_site(0x70df36u) && pvehk_menu_site(0x71682cu) && pvehk_menu_site(0x705292u));   /* the seating's */
+    assert(!pvehk_menu_site(0x122d4c9u) && !pvehk_menu_site(0x1b59c2u));  /* this PC's own key (OnInputAction), Lua's */
+    pvehk_menu_original=test_pvmc_original;pvehk_menu_site_test=1;pvehk_menu_conv=0;
+    test_pvmc_opened=0;pvehk_menus_shown=pvehk_menus_kept=0;
+    for(unsigned client=1;client<=8;client++) {pstk_scope_slot=0;pstk_capture_slot=client;pvehk_menu(NULL);}
+    assert(test_pvmc_opened==1 && pvehk_menus_shown==1 && pvehk_menus_kept==7);
+    pstk_scope_slot=0;pstk_capture_slot=0;pvehk_menu(NULL);assert(test_pvmc_opened==2);   /* a slot-less session */
+    pvehk_menu_original=NULL;pvehk_menu_site_test=-1;pvehk_menu_conv=conv_was;
+    test_pvmc_opened=0;pvehk_menus_shown=pvehk_menus_kept=0;pstk_scope_slot=scope_was;pstk_capture_slot=capture_was;
+    printf("undock key's fast travel menu: a site of the menu rule, slot 1's key opens it on client 1 of 8 only PASS\n");
+}

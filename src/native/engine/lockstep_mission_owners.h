@@ -1328,6 +1328,26 @@ static int mpp_active_own(unsigned k,uint64_t id) {
     const unsigned owner=mpp_slot_of(cue);
     return owner==k || (!owner && mpp_cue_of_module(cue,"Guidance"));
 }
+/* ---- a course is never a slot's simulation active mission ----
+ * A Plot course is a mission of X4's Guidance script that nobody owns, made and ended on one client alone (the map's Plot
+ * course and Remove course stay local). A save holds the saver's course as X4's active mission (header 'active': "the join
+ * and periodic saves hold the saver's own course"). A continue of such a save (0.26.5.5, a two-player game of 11 Dec: the
+ * saved active mission was player 1's course of the game before) learnt it as slot 1's simulation active mission on every
+ * client at the first frame (mpp_a1_enter). The course then ended on client 1 alone: a1= none there, the course's ID on
+ * client 2, and one more mission in client 2's list. At player 1's next sector change GenericMissions' EvaluateSectorMissions
+ * read player.hasactivemission differently and client 1 made one offer more: three shared runtime IDs (SelectMission,
+ * SelectMission_Signal_GM, SelectMission_GM_Signal_Cue), split at 15533.
+ * So such a mission is none for the simulation wherever it would become a slot's active mission (learnt at the first frame,
+ * left by a frame or a scope, set or repaired by a continue). On the client whose player it is, it stays that player's
+ * course (mpp_course), its display only. A test answers for X4's cues (mpp_course_test). */
+static int (*mpp_course_test)(uint64_t id);
+static volatile LONG64 mpp_active_courses;   /* a course that would have become a slot's simulation active mission */
+static int mpp_is_course(uint64_t id) {
+    if(!id) return 0;
+    if(mpp_course_test) return mpp_course_test(id);
+    const unsigned char *cue=uimis_cue(id);
+    return cue && !mpp_slot_of(cue) && mpp_cue_of_module(cue,"Guidance");
+}
 /* ---- another player's mission is never slot k's active one ----
  * When the active mission ends (its remove_mission, a guidance course's EndGuidance), X4's manager makes the next mission of
  * its list the active one, whoever's it is. Kept as the simulation's value of the slot whose frame or scope it was, that is
@@ -1348,7 +1368,12 @@ static unsigned mpp_mission_owner(uint64_t id) {
 static int mpp_active_foreign(unsigned k,uint64_t id) {const unsigned owner=mpp_mission_owner(id);return owner!=0 && owner!=k;}
 /* What slot k keeps when its frame or scope left `now` as the active mission after it had `was`. */
 static uint64_t mpp_active_keep(unsigned char *m,unsigned k,uint64_t was,uint64_t now) {
-    if(now==was || !mpp_active_foreign(k,now)) return now;
+    if(now==was) return now;
+    if(mpp_is_course(now)) {   /* a course: what the slot had while that is still a mission (and no course), else none */
+        InterlockedIncrement64(&mpp_active_courses);
+        return was && mpp_mission_present(m,was) && !mpp_active_foreign(k,was) && !mpp_is_course(was)?was:0;
+    }
+    if(!mpp_active_foreign(k,now)) return now;
     InterlockedIncrement64(&mpp_active_refused);
     return was && mpp_mission_present(m,was) && !mpp_active_foreign(k,was)?was:0;
 }
@@ -1414,7 +1439,13 @@ static unsigned mpp_a1_enter(int md) {
     unsigned char *m;uint64_t now=0;
     if(!mpp_armed || mpp_a1_open || pstk_scope_slot || mpp_active_open || pres_open || !pslot_frame_thread() ||
        !(m=uimis_manager(UIMIS_MISSION_MANAGER)) || !sample_read(m+MPP_MGR_ACTIVE,&now,8)) return 0;
-    if(!mpp_a1_known) {mpp_active[1]=mpp_a1_left=now;mpp_a1_known=1;}
+    if(!mpp_a1_known) {
+        mpp_active[1]=mpp_a1_left=now;mpp_a1_known=1;
+        if(mpp_is_course(now)) {   /* the saver's course: none for the simulation, client 1's display */
+            mpp_active[1]=0;InterlockedIncrement64(&mpp_active_courses);
+            if(mpp_local_slot()==1) {mpp_course[1]=now;mpp_course_base[1]=0;}
+        }
+    }
     else if(now!=mpp_a1_left) {mpp_active[1]=mpp_active_keep(m,1,mpp_active[1],now);InterlockedIncrement64(&mpp_a1_outside);}   /* between the frames: a replayed call */
     const unsigned local=mpp_local_slot();
     mpp_a1_guidance=md && mpp_frame_is_guidance();
@@ -1522,6 +1553,15 @@ static int mpp_active_set(unsigned k,uint64_t id) {
     unsigned char *m=NULL;
     if(!mpp_armed || k<1 || k>PILOT_SLOTS || (k==1 && mpp_a1_open)) return 0;
     if(id && (!(m=uimis_manager(UIMIS_MISSION_MANAGER)) || !mpp_mission_present(m,id) || mpp_active_foreign(k,id))) return 0;
+    if(id && mpp_is_course(id)) {   /* a course: none for the simulation; the display of the client whose player it is */
+        InterlockedIncrement64(&mpp_active_courses);
+        if(!mpp_active_set(k,0)) return 0;
+        if(mpp_local_slot()==k) {
+            mpp_course[k]=id;mpp_course_base[k]=0;
+            if(k==1 && !mpp_active_open) {mpp_active_put(m,id);mpp_a1_left=id;}
+        }
+        return 1;
+    }
     if(k==1) {
         if(!m && !(m=uimis_manager(UIMIS_MISSION_MANAGER))) return 0;
         mpp_active[1]=id;mpp_course[1]=0;mpp_a1_known=1;
@@ -1548,13 +1588,16 @@ static int mpp_active_of(unsigned k,uint64_t *id) {
 /* A continued game's repair (the probe's claim tick, after the saved claims are back; tools/dev/native_gate_probe.lua
  * continue_active): a slot whose active mission is another slot's has none from now on. A save made before the refusal above
  * holds such a mission as X4's own active one, which a continue gives slot 1 (a save of 7 Dec: player 2's cadet
- * story was player 1's active mission all through the next game). "k:hexid" per slot repaired, comma separated
+ * story was player 1's active mission all through the next game). A course (mpp_is_course: the saver's own) is repaired the
+ * same way: none for the simulation on every client. "k:hexid" per slot repaired, comma separated
  * ("-" none); 0 when it does not fit. */
 static int mpp_active_repair(char *out,size_t cap) {
     char list[PILOT_SLOTS*24+2];size_t used=0;list[0]=0;
     if(mpp_armed && !mpp_a1_open) for(unsigned k=1;k<=PILOT_SLOTS;k++) {
         uint64_t id=0;
-        if(!mpp_active_of(k,&id) || !id || !mpp_active_foreign(k,id) || !mpp_active_set(k,0)) continue;
+        if(!mpp_active_of(k,&id) || !id) continue;
+        const int course=mpp_is_course(id);   /* a course: none for the simulation, the display of its own client */
+        if((!course && !mpp_active_foreign(k,id)) || !mpp_active_set(k,course?id:0)) continue;
         InterlockedIncrement64(&mpp_active_repaired);
         const int w=snprintf(list+used,sizeof(list)-used,"%s%u:%llx",used?",":"",k,(unsigned long long)id);
         if(w>0 && (size_t)w<sizeof(list)-used) used+=(size_t)w;
@@ -1566,7 +1609,7 @@ static int mpp_arm(void) {
     if(mpp_armed) return 1;
     if(stats.issued) return 0;   /* before the first tick, as every module the probe arms */
     if(!mpp_hook_install()) return 0;
-    mpp_count=0;memset(mpp_active,0,sizeof(mpp_active));memset(mpp_course,0,sizeof(mpp_course));memset(mpp_course_base,0,sizeof(mpp_course_base));
+    mpp_count=0;mpp_active_courses=0;memset(mpp_active,0,sizeof(mpp_active));memset(mpp_course,0,sizeof(mpp_course));memset(mpp_course_base,0,sizeof(mpp_course_base));
     mpp_active_open=0;mpp_active_pres=0;mpp_active_presented=0;
     mpp_a1_open=mpp_a1_known=mpp_a1_guidance=0;mpp_a1_put=mpp_a1_left=0;mpp_a1_frames=mpp_a1_swaps=mpp_a1_outside=mpp_a1_moved=0;mpp_active_refused=mpp_active_repaired=0;mpp_depth=0;mpp_depth1=0;mpp_generating=0;mpp_gen1_depth=0;
     mpp_gen1_frames=mpp_gen1_claims=0;
@@ -1617,6 +1660,7 @@ static int mpp_status(char *out,size_t cap) {
     if(n>0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n," expect=%lld/%lld/%lld/%u",(long long)mpp_expect_pushed,
                                          (long long)mpp_expect_claimed,(long long)mpp_expect_dropped,mpp_expect_count);
     if(n>0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n," cmd=%lld/%lld",(long long)mpp_cmd_notes,(long long)mpp_cmd_frames);
+    if(n>0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n," courses=%lld",(long long)mpp_active_courses);   /* mpp_is_course */
     return n;
 }
 #include "lockstep_mission_waypoint.h"   /* player.activemissionwaypoint from each player's simulation active mission */

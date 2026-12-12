@@ -149,7 +149,7 @@ static int mrng_arm(void) {
 }
 static int mrng_rows_arm(void) {
     if(!mrng_installed) return 0;
-    if(!mrng_ring) mrng_ring=VirtualAlloc(NULL,sizeof(mrng_row_t)*MRNG_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!mrng_ring) {mrng_ring=VirtualAlloc(NULL,sizeof(mrng_row_t)*MRNG_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(mrng_ring);}
     if(!mrng_ring) return 0;
     InterlockedExchange(&mrng_rows_on,1);return 1;
 }
@@ -525,7 +525,7 @@ static int bclk_arm(int rows,int clock) {
         memset(bclk_pending,0,sizeof(bclk_pending));bclk_pending_taken=bclk_pending_expired=0;bclk_load_reset();
     }
     if(rows) {
-        if(!bclk_ring) bclk_ring=VirtualAlloc(NULL,sizeof(bclk_row_t)*BCLK_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+        if(!bclk_ring) {bclk_ring=VirtualAlloc(NULL,sizeof(bclk_row_t)*BCLK_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(bclk_ring);}
         if(!bclk_ring) return 0;
         InterlockedExchange(&bclk_on,1);
     }

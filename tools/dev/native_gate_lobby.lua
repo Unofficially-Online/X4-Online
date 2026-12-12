@@ -724,6 +724,31 @@ function UI.resync_text(s, host, asked)
   end
   return nil
 end
+-- A press whose button the next view replaces by its Cancel in the same place (Resync -> Cancel the resync): a click on
+-- that Cancel within UI.SECOND_CLICK_S is the same press clicked twice and does nothing (lobbyfix-1, 11 Dec; the
+-- Multiplayer page's own requests: lobby.second_click).
+UI.SECOND_CLICK_S = 1.5
+UI.pressed_at = {}
+function UI.clock()
+  if type(getElapsedTime) == 'function' then
+    local ok, seconds = pcall(getElapsedTime)
+    if ok and type(seconds) == 'number' then
+      return seconds
+    end
+  end
+  return nil
+end
+function UI.pressed(what)
+  UI.pressed_at[what] = UI.clock()
+end
+function UI.second_click(what)
+  local at, now = UI.pressed_at[what], UI.clock()
+  if at and now and now >= at and now - at < UI.SECOND_CLICK_S then
+    DebugError('[X4LAN] ' .. what .. ': a second click of the same press ignored (' .. string.format('%.1f', now - at) .. ' s)')
+    return true
+  end
+  return false
+end
 function UI.resync_rows(ftable, cols, resync)
   local function state()
     local ok, s = pcall(resync.state)
@@ -746,7 +771,12 @@ function UI.resync_rows(ftable, cols, resync)
     return UI.color(color or 'text_normal')
   end})
   if resync.host and s.running and type(resync.cancel) == 'function' then
-    UI.button(row, 3, 3, 'Cancel the resync', function() resync.cancel() end, true,
+    UI.button(row, 3, 3, 'Cancel the resync', function()
+      if UI.second_click('resync') then   -- the Resync press that put this button there, clicked twice (lobbyfix-1)
+        return
+      end
+      resync.cancel()
+    end, true,
       'End the running resync: every game goes on at once, the parted player stays out of sync')
   elseif resync.host then
     -- out of sync (or a long session's): one press, as before; in sync: the first press asks, the second restarts
@@ -758,8 +788,13 @@ function UI.resync_rows(ftable, cols, resync)
         return
       end
       if now.flagged or now.long or asked() or type(resync.ask) ~= 'function' then
+        if asked() and UI.second_click('resync ask') then   -- Resync double-clicked: its 'Yes, restart' not taken
+          return
+        end
+        UI.pressed('resync')
         resync.start()
       else
+        UI.pressed('resync ask')
         resync.ask()
       end
     end, not s.running, UI.RESYNC_TIP, nil, 'text_positive')
@@ -814,8 +849,12 @@ function UI.restart_rows(ftable, cols, restart)
       return
     end
     if asked() or type(restart.ask) ~= 'function' then
+      if asked() and UI.second_click('restart ask') then   -- double-clicked: its 'Yes, restart' not taken (lobbyfix-1)
+        return
+      end
       restart.start()
     else
+      UI.pressed('restart ask')
       restart.ask()
     end
   end, not state().running, UI.RESTART_TIP)
@@ -1173,9 +1212,73 @@ end
 -- What the page asks to host or join (Try again sends it once more), and when Copy was pressed (Copied for a moment).
 RETRIED = {HOST = true, JOIN = true, JOINCODE = true, JOINGAME = true, JOINLAN = true}
 
+-- The double-click trap (lobbyfix-1, 11 Dec: the owner's Continue was followed 0.4 s later by a Cancel, on the Cancel
+-- button that had taken Continue's place; the continue was cancelled and X4 closed later all the same). A press that
+-- starts something (TAKING) is noted; within SECOND_CLICK_S after it a Cancel or a Leave, which the next view draws
+-- where the pressed button was (the progress view's Cancel, the loading view's Leave the game, the restart notice's
+-- Cancel), and the very same request again are a second click of that press: not sent, one log row. Until the
+-- launcher's next state (TAKEN_HOLD_S at most) the start view's buttons are greyed out (free) and the pressed one says
+-- 'Preparing...' (lobby.taken_label), so nobody presses twice. (Fields of lobby: the main chunk is at Lua's 200 locals.)
+lobby.SECOND_CLICK_S = 1.5
+lobby.TAKEN_HOLD_S = 10
+lobby.TAKING = {HOST = true, CONTINUE = true, JOIN = true, JOINCODE = true, JOINGAME = true, JOINLAN = true,
+  START = true, SLOT = true}
+lobby.SECOND_CLICKS = {CANCEL = true, LEAVE = true}
+function lobby.second_click(text)
+  local taken = lobby.taken
+  if not taken or not lobby.now then
+    return false
+  end
+  local since = lobby.now() - taken.at
+  local kind = text:match('^[A-Z]+')
+  if since < 0 or since >= lobby.SECOND_CLICK_S or not (lobby.SECOND_CLICKS[kind] or text == taken.text) then
+    return false
+  end
+  -- not a REQUEST row: the launcher reads those as requests
+  note('SECOND_CLICK ' .. kind .. ' not sent: ' .. string.format('%.1f', since) .. ' s after ' .. taken.kind
+    .. ' (the same press clicked twice)')
+  return true
+end
+-- True while a pressed Host / Continue / Join waits for the launcher's answer (its next state).
+function lobby.taken_pending()
+  local taken = lobby.taken
+  if not taken or taken.kind == 'START' or taken.kind == 'SLOT' or not lobby.now then
+    return false
+  end
+  local state = lobby.state or {}
+  return state.stamp == taken.stamp and lobby.now() - taken.at < lobby.TAKEN_HOLD_S
+end
+-- The label of a start view's button: 'Preparing...' on the one just pressed (match: its request's text or kind, or a
+-- test of it). Drawn again at once after the press (request: redraw_next) and with the launcher's next state.
+function lobby.taken_label(label, match)
+  local taken = lobby.taken
+  if taken and lobby.taken_pending() then
+    local hit
+    if type(match) == 'function' then
+      hit = match(taken)
+    else
+      hit = taken.text == match or taken.kind == match
+    end
+    if hit then
+      return 'Preparing...'
+    end
+  end
+  return label
+end
+
 function request(text)
+  if lobby.second_click(text) then
+    return false
+  end
   note('REQUEST ' .. text)
   local kind = text:match('^[A-Z]+')
+  if lobby.TAKING[kind] then
+    lobby.taken = {at = lobby.now and lobby.now() or 0, text = text, kind = kind,
+      stamp = type(lobby.state) == 'table' and lobby.state.stamp or nil}
+    if lobby.TAKEN_HOLD_S > 0 then
+      lobby.redraw_next = true   -- greyed out and 'Preparing...' at once, before the launcher's state
+    end
+  end
   if RETRIED[kind] then
     lobby.last_request = text
   elseif kind == 'COPY' then
@@ -1251,6 +1354,9 @@ end
 
 -- Phases in which the page may start something (host, join, browse); the error phase says why and lets the player retry.
 local function free()
+  if lobby.taken_pending and lobby.taken_pending() then   -- a Host / Continue / Join just pressed (lobby.second_click)
+    return false
+  end
   local current = phase()
   return current == 'idle' or current == 'browsing' or current == 'error'
 end
@@ -1831,8 +1937,14 @@ function SAVES.play_as(game)
   return SAVES.picked[tostring(game.id)]
 end
 -- "Autosave", "Saved: Before the gate", "Milestone: cadet part 1".
+-- A save's kind and name ("Saved: Our_base"); a save a player asked for says who ("Saved by Ana: Our_base": saves-1,
+-- 11 Dec: every player's save is in every player's list, so each says whose it is; save.by from savedgames.save_row).
 function SAVES.kind_name(save)
   local kind = SAVES.KINDS[save.kind] or SAVES.KINDS.periodic
+  local by = field(save.by, 40)
+  if save.kind == 'player' and by ~= '' then
+    kind = kind .. ' by ' .. by
+  end
   local name = field(save.save, 80)
   if name == '' or name == kind then
     return kind
@@ -1863,7 +1975,9 @@ local function saved_line(game, save)
     parts[#parts + 1] = 'played ' .. field(save.played, 12)
   end
   local saved = field(save.save, 80)
+  local by = field(save.by, 40)
   parts[#parts + 1] = 'saved ' .. field(save.date, 20) .. (saved ~= '' and (' (' .. saved .. ')') or '')
+    .. (by ~= '' and (' by ' .. by) or '')
   return table.concat(parts, ' · ')
 end
 lobby.saved_line = saved_line
@@ -2139,7 +2253,11 @@ local function continue_game(game, save)
     name = field(game.name, MAX_NAME_BYTES)
   end
   local slot = SAVES.play_as(game)   -- the host's "Play as" (9 Dec): CONTINUE's slot=K
-  request('CONTINUE|' .. (form.public and '1' or '0') .. '|' .. id .. '|' .. name .. SAVES.ADD.fields(game) .. (slot and ('|slot=' .. slot) or ''))
+  local text = 'CONTINUE|' .. (form.public and '1' or '0') .. '|' .. id .. '|' .. name .. SAVES.ADD.fields(game)
+    .. (slot and ('|slot=' .. slot) or '')
+  if request(text) ~= false and lobby.taken and lobby.taken.text == text then
+    lobby.taken.game = game   -- its row's button says 'Preparing...' (lobby.taken_label)
+  end
 end
 lobby.continue_game = continue_game
 local CONTINUE_TIP = 'Host this game again from the save chosen below: every player comes back to the ship and company '
@@ -3079,7 +3197,7 @@ local function game_row(list_table, game, kind, index)
   UI.text(row, 5, 1, facts.ping and (whole(facts.ping) .. ' ms') or '', 'label',
     {halign = 'right', color = UI.ping_color(facts.ping)})
   if joinable then
-    UI.button(row, 6, 1, 'Join', function()
+    UI.button(row, 6, 1, lobby.taken_label('Join', facts.request), function()
       if free() then
         request(facts.request)
       end
@@ -3223,9 +3341,9 @@ local function forms_table(form_table, width)
     max = MAX_CODE_BYTES, get = function() return form.code end, set = function(text) form.code = text end,
     confirm = join_typed, tip = 'A join code (K7QX-3FNA), an invite code (X4MP-...) or an address (10.0.0.5:47001); Enter joins'})
   row = form_table:addRow({id = 'x4lan_lobby_joinrow'}, {})
-  UI.button(row, 1, 3, 'Use the code on my clipboard', join_clipboard, free(), 'Copy the code the host sent you, then press this',
+  UI.button(row, 1, 3, lobby.taken_label('Use the code on my clipboard', 'JOIN'), join_clipboard, free(), 'Copy the code the host sent you, then press this',
     action_error('x4lan_lobby_join'))
-  UI.button(row, 4, 1, 'Join', join_typed, free(), 'Join the game of the code typed above', action_error('x4lan_lobby_joincode'))
+  UI.button(row, 4, 1, lobby.taken_label('Join', 'JOINCODE'), join_typed, free(), 'Join the game of the code typed above', action_error('x4lan_lobby_joincode'))
   form_table:addEmptyRow(UI.SECTION / 2)
   UI.section(form_table, cols, 'Host a game')
   row = form_table:addRow({id = 'x4lan_lobby_name'}, {})
@@ -3304,7 +3422,7 @@ local function forms_table(form_table, width)
   row = form_table:addRow(false, {})
   UI.text(row, 1, cols, counts_text, 'info')
   row = form_table:addRow({id = 'x4lan_lobby_host'}, {})
-  UI.button(row, 3, 2, 'Host the game', host, free(), 'Make the game and get a join code for the other players',
+  UI.button(row, 3, 2, lobby.taken_label('Host the game', 'HOST'), host, free(), 'Make the game and get a join code for the other players',
     action_error('x4lan_lobby_host'))
   local saved = lobby.saved_games()
   if #saved > 0 then
@@ -3318,7 +3436,8 @@ local function forms_table(form_table, width)
       local title = field(game.name, MAX_NAME_BYTES)
       UI.text(row, 1, 2, title ~= '' and title or DEFAULT_GAME_NAME, free() and 'strong' or 'inactive')
       UI.text(row, 3, 1, SAVES.when(saves[1]), free() and 'strong' or 'inactive', {halign = 'right'}, SAVES.WHEN_TIP)
-      UI.button(row, 4, 1, 'Continue', function() lobby.continue_game(game) end, free(),
+      UI.button(row, 4, 1, lobby.taken_label('Continue', function(taken) return taken.game == game end),
+        function() lobby.continue_game(game) end, free(),
         'Host this game again from the save chosen below (Visibility and Game name above): every player comes back to '
           .. 'their own ship and company', action_error('x4lan_lobby_continue'))
       row = form_table:addRow({id = 'x4lan_lobby_continue_save' .. index}, {})
@@ -3915,7 +4034,12 @@ local function player_rows(head)
         UI.button(row, 5, 1, (other and not asked) and 'Take...' or 'Take', function()
           if other and not asked then
             lobby.take_asked = slot
+            lobby.take_asked_at = now()
             pcall(redraw)
+            return
+          end
+          if other and lobby.take_asked_at and now() - lobby.take_asked_at < lobby.SECOND_CLICK_S then
+            note('SLOT ' .. slot .. ': a second click of the same Take... ignored')   -- double-clicked (lobbyfix-1)
             return
           end
           lobby.take_asked = nil
@@ -4165,6 +4289,9 @@ local function restart_now()
 end
 
 local function restart_cancel()
+  if lobby.second_click('CANCEL') then   -- the Host / Join / Continue press that brought this notice, clicked twice
+    return
+  end
   note('RESTART cancelled (the player): X4 stays')
   lobby.quit_at = nil
   lobby.quit_total = nil

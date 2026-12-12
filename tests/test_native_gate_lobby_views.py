@@ -74,10 +74,12 @@ def preview(name):
 
 @unittest.skipUnless(LuaRuntime, 'needs lupa (LuaJIT)')
 class Views(unittest.TestCase):
-    def start(self, lobby="{netplay = true}", extra=''):
+    def start(self, lobby="{netplay = true}", extra='', guard=False):
         lua = LuaRuntime()
         lua.execute(BASE + fake.WIDGETS + fake.MENU + extra + '\nX4LAN_CONFIG = {enabled = false, lobby = ' + lobby + '}\n')
         lua.execute(LOBBY)
+        if not guard:   # the double-click guard (lobbyfix-1) off: these tests press buttons at one clock, without states between
+            lua.execute('X4LAN_LOBBY.SECOND_CLICK_S = 0; X4LAN_LOBBY.TAKEN_HOLD_S = 0')
         g = lua.globals()
         g.scripts.onUpdate()
         return lua, g
@@ -321,6 +323,21 @@ class Views(unittest.TestCase):
                       drawn.texts())
         [c for c in drawn.of_type('button') if str(c.label) == 'Continue'][0].handlers.onClick()
         self.assertEqual(self.requests(g)[-1], 'CONTINUE|0|dc0ef418260250da|X4 game|players=4')
+
+    def test_a_players_save_says_who_saved_it(self):
+        """saves-1 (11 Dec): every player's save is in every player's list; a save a player asked for says whose it is in
+        its option and its line (save.by from savedgames.save_row), the game's own saves (desync, host left) do not."""
+        lua, g = self.start(extra=MODULES)
+        lobby = g.X4LAN_LOBBY
+        game = lua.eval("{start='x4ep1_gamestart_discover', mode='coop'}")
+        mine = lua.eval("{id='0123456789abcdef', kind='player', save='Our_base', by='Tobi', players=3, names='Ana, Tobi, Cleo', "
+                        "date='2026-12-11 23:34', played='3:41', when='Today 23:34'}")
+        auto = lua.eval("{id='fedcba9876543210', kind='player', save='desync', by='', players=3, names='Ana, Tobi, Cleo', "
+                        "date='2026-12-11 23:36', played='3:42', when='Today 23:36'}")
+        self.assertEqual(lobby.saves.kind_name(mine), 'Saved by Tobi: Our_base')
+        self.assertEqual(lobby.saves.kind_name(auto), 'Saved: desync')
+        self.assertTrue(str(lobby.saved_line(game, mine)).endswith('saved 2026-12-11 23:34 (Our_base) by Tobi'))
+        self.assertTrue(str(lobby.saved_line(game, auto)).endswith('saved 2026-12-11 23:36 (desync)'))
 
     def test_continue_a_game_offers_every_save_of_a_game_and_continues_the_chosen_one(self):
         """The start view's Continue a game with each game's saves (preview idle-saved-games: tonight's "X4 game" above the
@@ -897,6 +914,103 @@ function ReadText(page, line) if page == 1021 and line == 7 then return 'Der Kam
         self.assertEqual(g.quits, 1)
         self.assertIn('[X4LAN] LOBBY RESTART now (the player)', self.logs(g))
 
+    def test_a_double_click_on_continue_never_cancels_it(self):
+        """lobbyfix-1 (11 Dec, the owner's 'crash'): Continue clicked twice, the second click landing on the Cancel that took
+        its place 0.4 s later. The press shows at once that it took (greyed out, 'Preparing...'), the same request again
+        is not sent, and a Cancel within SECOND_CLICK_S of it is the same press: not sent; a later Cancel is."""
+        lua, g = self.start(extra=MODULES, guard=True)
+        saved = [{'id': '0123456789abcdef', 'name': 'Friday coop', 'save': 'Before the gate', 'kind': 'player',
+                  'start': 'x4ep1_gamestart_fight', 'mode': 'coop', 'players': 2, 'date': '2026-12-01 21:40'}]
+        idle = '(function() ' + launcher_lobby.state_text(1, 'browsing', ['Ready.'], saved_games=saved, games=[], lan=[]) + ' end)()'
+        drawn = self.show(lua, g, idle)
+        self.clean(g)
+        self.assertTrue(drawn.active('Continue'))
+        drawn.press('Continue')
+        drawn.press('Continue')                       # the second click before the page was drawn again: not sent
+        self.assertEqual(self.requests(g), ['CONTINUE|0|0123456789abcdef|Friday coop'])
+        self.assertTrue(g.X4LAN_LOBBY.redraw_next)    # drawn again at the next frame, before the launcher's state
+        g.menu.submenuHandler('x4lan_lobby')          # that redraw, the same state: the press shows that it took
+        drawn = fake.Drawn(lua, g)
+        self.assertIn('Preparing...', drawn.buttons())
+        self.assertNotIn('Continue', drawn.buttons())
+        self.assertFalse(drawn.active('Preparing...'))
+        self.assertFalse(drawn.active('Host the game'))
+        g.clock = 100.4                               # the launcher's state: the progress view, Cancel where Continue was
+        drawn = self.show(lua, g, state_of(preview('preparing-host'), 2))
+        drawn.press('Cancel')
+        self.assertEqual(self.requests(g), ['CONTINUE|0|0123456789abcdef|Friday coop'])
+        self.assertIn('[X4LAN] LOBBY SECOND_CLICK CANCEL not sent: 0.4 s after CONTINUE (the same press clicked twice)',
+                      self.logs(g))
+        g.clock = 102                                 # a Cancel meant as one: sent
+        drawn.press('Cancel')
+        self.assertEqual(self.requests(g)[-1], 'CANCEL')
+        # back on the start view (the launcher's idle state): Continue is pressable again, and works
+        g.clock = 104
+        drawn = self.show(lua, g, idle.replace('stamp = 1', 'stamp = 3'))
+        self.assertTrue(drawn.active('Continue'))
+        drawn.press('Continue')
+        self.assertEqual(self.requests(g)[-1], 'CONTINUE|0|0123456789abcdef|Friday coop')
+        self.assertEqual(self.requests(g).count('CANCEL'), 1)
+
+    def test_a_double_click_on_host_join_or_start_never_cancels_it(self):
+        """lobbyfix-1: Host the game, Join and Start the game, each clicked twice: one request, and the Cancel or Leave the
+        game that the next view draws in the same place is not pressed by the second click; the restart notice's Cancel
+        (Steam-started X4) neither. The hold ends with the launcher's next state."""
+        lua, g = self.start(extra=MODULES, guard=True)
+        drawn = self.show(lua, g, state_of(preview('idle')))
+        drawn.press('Host the game')
+        drawn.press('Host the game')
+        self.assertEqual(len([r for r in self.requests(g) if r.startswith('HOST|')]), 1)
+        g.clock = 100.5
+        drawn = self.show(lua, g, state_of(preview('preparing-host'), 2))
+        drawn.press('Cancel')
+        self.assertNotIn('CANCEL', self.requests(g))
+        # Join by code, clicked twice
+        g.clock = 110
+        drawn = self.show(lua, g, state_of(preview('idle'), 3))
+        drawn.of_type('editbox')[0].handlers.onTextChanged(None, 'K7QX-3FNA')
+        drawn.press('Join')
+        drawn.press('Join')
+        self.assertEqual(self.requests(g).count('JOINCODE|K7QX-3FNA'), 1)
+        g.clock = 110.6
+        drawn = self.show(lua, g, state_of(preview('joining'), 4))
+        drawn.press('Cancel')
+        self.assertNotIn('CANCEL', self.requests(g))
+        # the host's Start: the loading view's Leave sits where Start the game was
+        g.clock = 120
+        drawn = self.show(lua, g, state_of(preview('hosting-firewall-ready'), 5))
+        drawn.press('Start the game')
+        g.clock = 120.7
+        drawn = self.show(lua, g, state_of(preview('loading'), 6))
+        drawn.press('Leave')
+        self.assertEqual(self.requests(g).count('START'), 1)
+        self.assertNotIn('CANCEL', self.requests(g))
+        g.clock = 123                                   # a Leave meant as one: sent
+        drawn.press('Leave')
+        self.assertEqual(self.requests(g)[-1], 'CANCEL')
+
+    def test_a_double_click_never_cancels_the_restart_notice(self):
+        """lobbyfix-1: the Steam-started X4's notice after a Host (Restart now, Cancel where Host was): a Cancel within
+        SECOND_CLICK_S of the Host is the same press; X4 restarts as asked."""
+        lua, g = self.start("{netplay = true, pipe = 'x4mp-page'}", extra='\nquits = 0\nfunction QuitGame() quits = quits + 1 end\n',
+                            guard=True)
+        g.X4LAN_LOBBY.request('HOST|0|2|X4 game')
+        row = dict(preview('restart-host'))
+        fields = {k: v for k, v in row.items() if k not in ('name', 'phase', 'lines')}
+        g.helper_state = launcher_lobby.state_text(5, 'restart', row['lines'], **fields)
+        for _ in range(45):
+            g.scripts.onUpdate()
+        g.menu.submenuHandler('x4lan_lobby')
+        drawn = fake.Drawn(lua, g)
+        g.clock = 101
+        drawn.press('Cancel')
+        self.assertNotIn('CANCEL', self.requests(g))
+        self.assertNotIn('[X4LAN] LOBBY RESTART cancelled (the player): X4 stays', self.logs(g))
+        g.clock = 200
+        for _ in range(10):
+            g.scripts.onUpdate()
+        self.assertEqual(g.quits, 1)                    # the countdown ran out: X4 restarts as the Host asked
+
     def test_the_rows_of_a_restart_notice_have_restart_now_and_cancel(self):
         lua, g = self.start("{netplay = true, pipe = 'x4mp-page'}", extra='\nquits = 0\nfunction QuitGame() quits = quits + 1 end\n')
         row = dict(preview('restart-host'))
@@ -1165,6 +1279,9 @@ class SessionPage(unittest.TestCase):
         self.assertEqual(g.started, 0)
         self.assertIn('Restart the game for everyone from a save taken now? (about 3 minutes) Press Yes, restart to confirm.',
                       drawn.texts())
+        drawn.press('Yes, restart')                    # the same press clicked twice (lobbyfix-1): not a confirmation
+        self.assertEqual(g.started, 0)
+        g.clock = 102
         drawn.press('Yes, restart')
         self.assertEqual(g.started, 1)
         lua, g, drawn = page(3, '{flagged = false}')   # a player in sync: nothing new on its page
@@ -1207,6 +1324,9 @@ class SessionPage(unittest.TestCase):
         drawn.press('Restart from the last save')       # asked first
         self.assertFalse([r for r in fake.lua_list(g.requests) if 'RESTART' in r])
         self.assertIn('Restart everyone from the save of step 18000? Progress since then is lost.', drawn.texts())
+        drawn.press('Yes, restart')                     # the same press clicked twice (lobbyfix-1): not a confirmation
+        self.assertFalse([r for r in fake.lua_list(g.requests) if 'RESTART' in r])
+        g.clock = 102
         drawn.press('Yes, restart')
         self.assertEqual([r for r in fake.lua_list(g.requests) if 'RESTART' in r], ['[X4LAN] LOBBY REQUEST RESTART'])
         lua, g, drawn = page(2, save)                   # a player: no button

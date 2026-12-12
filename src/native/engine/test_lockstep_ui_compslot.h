@@ -257,6 +257,134 @@ static void test_ui_compslot_scan(void) {
     InterlockedExchange64(&uics_captured,captured);InterlockedExchange64(&uics_refused,refused);InterlockedExchange64(&uics_scans,scans);
     puts("ui compslot: the interact menu's Scan (U::BasicScanAction) runs X4's own perform for slots 1, 2 and N, no event; another class refused PASS");
 }
+/* A crafting bench and the consoles (header, bench, consoles): each action only opens this client's menu, so the claim runs
+ * X4's own perform for slot 1 and for a walking slot 2..N (Info and Trade: any slot), no event of this module; a seated slot
+ * 2..N at a console and a class without a verdict are refused. Before 12 Dec none had a row and nobody's bench did anything. */
+static void test_ui_compslot_workbench(void) {
+    static _Alignas(16) unsigned char cont[0x40],act[0x20],other[0x20];static void *vt[4],*vto[4];
+    unsigned char *const saved_base=pnat_base;const DWORD thread=ui_thread;const LONG depth=uirep_ui_depth,replaying=uirep_replaying;
+    const int stopped=uirep_stopped,armed=uics_armed,capturing=pstk_capturing,farmed=pfslot_armed;const unsigned slot=pstk_capture_slot,index=uics_index;
+    int walking[PILOT_SLOTS+1];
+    const LONG64 captured=uics_captured,refused=uics_refused,consoles=uics_consoles;LONG64 opened=0,refusals=0;
+    void *q;uics_slot_arg arg={0x4343,"con_workbench"};uint64_t frame[12]={0},ret=7;
+    for(unsigned k=0;k<=PILOT_SLOTS;k++) walking[k]=pfslots[k].walking;
+    /* the rows: the bench first, nine classes, each once, none with a verdict (never an event), none another module's class */
+    assert(UICS_LOCAL_MENUS==9 && uics_local_menus[0].klass==UICS_CLASS_WORKBENCH && !strcmp(uics_local_menus[0].menu,"CraftingMenu"));
+    for(unsigned i=0;i<UICS_LOCAL_MENUS;i++) {
+        const uint32_t klass=uics_local_menus[i].klass;
+        assert(uics_menu_row_of(klass)==&uics_local_menus[i] && uics_local_menus[i].name && uics_local_menus[i].menu);
+        assert(!uics_verdict(1,klass) && !uics_verdict(2,klass) && uics_local_counter(klass)==&uics_consoles);
+        assert(klass!=UICS_CLASS_SCAN && klass!=UICS_CLASS_HACK && klass!=UICS_CLASS_TRANSPORTER && klass!=UICS_CLASS_PERSON && !uics_is_bomb(klass) && !uics_is_part(klass));
+        assert(uics_local_menus[i].on_foot==(klass!=UICS_CLASS_INFO && klass!=UICS_CLASS_CONTAINER_TRADE));
+    }
+    assert(!uics_menu_row_of(UICS_CLASS_SCAN) && !uics_menu_row_of(UICS_CLASS_CONTROL) && !uics_menu_row_of(0));
+    assert(uics_local_counter(UICS_CLASS_SCAN)==&uics_scans && uics_local_counter(UICS_CLASS_TRANSPORTER)==&uics_menus);
+    pfslot_armed=1;pstk_capturing=1;
+    for(unsigned k=2;k<=PILOT_SLOTS;k++) pfslots[k].walking=1;
+    pstk_capture_slot=1;assert(uics_local_workbench(1,UICS_CLASS_WORKBENCH) && !uics_local_workbench(1,UICS_CLASS_SCAN) && !uics_local_workbench(1,UICS_CLASS_TRANSPORTER));
+    assert(!uics_local_workbench(0,UICS_CLASS_WORKBENCH) && !uics_local_workbench(PILOT_SLOTS+1,UICS_CLASS_WORKBENCH) && !uics_local_workbench(PILOT_SLOTS+1,UICS_CLASS_INFO));
+    uics_perform_test[0]=test_uics_original_single;uics_perform_test[1]=test_uics_original_multi;uics_export_test=test_uics_export;
+    test_uics_container=cont;test_uics_multi=0;
+    ui_thread=GetCurrentThreadId();uirep_ui_depth=1;uirep_replaying=0;uirep_stopped=0;uics_armed=1;uics_index=9;
+    q=&arg;memcpy(&frame[4],&q,8);frame[3]=0;   /* rcx the slot, edx the action's index */
+    memset(cont,0,sizeof(cont));memset(act,0,sizeof(act));memset(other,0,sizeof(other));
+    for(unsigned i=0;i<UICS_LOCAL_MENUS;i++) {
+        const uint32_t klass=uics_local_menus[i].klass;
+        pnat_base=(unsigned char *)&vt[0]-klass;   /* the action's vtable at the class's RVA */
+        q=&vt[0];memcpy(act,&q,8);q=act;memcpy(cont+0x10,&q,8);
+        assert(uics_class(cont,0,0)==klass);
+        for(unsigned k=1;k<=PILOT_SLOTS;k+=(k==2?PILOT_SLOTS-2:1)) {   /* slots 1, 2 and N, walking */
+            const unsigned before=test_uics_originals[0],exports=test_uics_exports;
+            pstk_capture_slot=k;ret=7;
+            assert(uics_local_workbench(k,klass));
+            assert(uics_claim_decide(9,frame,&ret)==1 && ret==1);opened++;
+            assert(test_uics_exports==exports+2 && test_uics_originals[0]==before+1 && test_uics_component==0x4343 && !strcmp(test_uics_connection,"con_workbench"));
+            assert(uics_captured==captured && uics_refused==refused+refusals && uics_last==klass && uics_mode==UICS_PASS);
+        }
+        /* a seated slot 2: a console refused with nothing performed; Info and Trade open their menu from the seat too */
+        {   const unsigned before=test_uics_originals[0];pstk_capture_slot=2;pfslots[2].walking=0;ret=7;
+            assert(uics_local_workbench(2,klass)==!uics_local_menus[i].on_foot);
+            (void)uics_claim_decide(9,frame,&ret);
+            if(uics_local_menus[i].on_foot) {refusals++;assert(!ret && test_uics_originals[0]==before);}
+            else {opened++;assert(ret==1 && test_uics_originals[0]==before+1);}
+            assert(uics_refused==refused+refusals);
+            pfslots[2].walking=1;
+        }
+        assert(uics_consoles==consoles+opened);
+    }
+    assert(opened==3*9+2 && refusals==7);
+    /* another class with no verdict: refused, nothing performed */
+    pnat_base=(unsigned char *)&vt[0]-UICS_CLASS_WORKBENCH;
+    q=&vto[0];memcpy(other,&q,8);q=other;memcpy(cont+0x10,&q,8);
+    {   const unsigned before=test_uics_originals[0];pstk_capture_slot=1;ret=7;
+        (void)uics_claim_decide(9,frame,&ret);
+        assert(!ret && test_uics_originals[0]==before && uics_refused==refused+refusals+1 && uics_consoles==consoles+opened);
+    }
+    {char out[640],want[32];snprintf(want,sizeof(want)," consoles=%lld",(long long)(consoles+opened));assert(uics_status(out,sizeof(out))>0 && strstr(out,want));}
+    uics_perform_test[0]=uics_perform_test[1]=NULL;uics_export_test=NULL;
+    for(unsigned k=0;k<=PILOT_SLOTS;k++) pfslots[k].walking=walking[k];
+    pnat_base=saved_base;ui_thread=thread;uirep_ui_depth=depth;uirep_replaying=replaying;uirep_stopped=stopped;uics_armed=armed;pstk_capturing=capturing;
+    pfslot_armed=farmed;pstk_capture_slot=slot;uics_index=index;
+    InterlockedExchange64(&uics_captured,captured);InterlockedExchange64(&uics_refused,refused);InterlockedExchange64(&uics_consoles,consoles);
+    puts("ui compslot: the crafting bench and eight consoles / target actions run X4's own perform for slots 1, 2 and N (consoles walking), no event; seated at a console and another class refused PASS");
+}
+/* A crate and a lockbox (header, crate, lockbox): both events for slot 1 and slots 2..N (a crate on foot); the lockbox at
+ * the apply is X4's own perform (slot k in its scope, as the bombs); the crate's apply calls the crate's own open with the
+ * acting slot's player, slot k only inside its scope while it walks, never on a crate that is gone, is no crate now, or
+ * was opened before. */
+static unsigned char *test_uics_crate_opened,*test_uics_crate_player;static unsigned test_uics_crate_opens;
+static void test_uics_crate_open(unsigned char *crate,unsigned char *player) {
+    test_uics_crate_opened=crate;test_uics_crate_player=player;test_uics_crate_opens++;
+    memset(crate+UICS_CRATE_WARES,0,16);memcpy(crate+UICS_CRATE_DATA+8,crate+UICS_CRATE_DATA,8);   /* X4 empties it: wares, money, data */
+}
+static void test_ui_compslot_crate(void) {
+    static _Alignas(16) unsigned char crate[0x2c0],region[16];static void *vt[UICS_CRATE_OPEN_SLOT+1];
+    unsigned char *const saved_base=pnat_base;const int farmed=pfslot_armed,capturing=pstk_capturing;
+    const unsigned slot=pstk_capture_slot,scope=pstk_scope_slot;int walking[PILOT_SLOTS+1];unsigned char *fpc[PILOT_SLOTS+1];
+    const LONG64 applied=uics_applied,stale=uics_stale,capplied=uics_crate_applied,cstale=uics_crate_stale;
+    void *q;uint64_t wares=0x1234;
+    for(unsigned k=0;k<=PILOT_SLOTS;k++) {walking[k]=pfslots[k].walking;fpc[k]=pfslots[k].fpc;}
+    /* who may: both classes for every slot, the lockbox X4's perform in the slot's scope, the crate its own apply */
+    assert(uics_verdict(1,UICS_CLASS_CRATE) && uics_verdict(2,UICS_CLASS_CRATE) && uics_verdict(1,UICS_CLASS_LOCKBOX) && uics_verdict(2,UICS_CLASS_LOCKBOX));
+    assert(uics_slot_performs(UICS_CLASS_LOCKBOX) && uics_slot_performs(UICS_CLASS_BOMB_TRIGGER) && !uics_slot_performs(UICS_CLASS_CRATE) &&
+           !uics_slot_performs(UICS_CLASS_CONTROL) && !uics_menu_row_of(UICS_CLASS_CRATE) && !uics_menu_row_of(UICS_CLASS_LOCKBOX));
+    {   unsigned char data[UIREP_REF+6+9];const char *why="-";const int armed=uics_armed;
+        memset(data,0,sizeof(data));
+        for(unsigned i=0;i<4;i++) data[UIREP_REF+1+i]=(unsigned char)(UICS_CLASS_CRATE>>(8*i));
+        data[UIREP_REF+5]=9;memcpy(data+UIREP_REF+6,"con_crate",9);
+        uics_armed=1;assert(uics_event_ok(1,UICS_OP,data,sizeof(data),&why) && uics_event_ok(PILOT_SLOTS,UICS_OP,data,sizeof(data),&why));
+        for(unsigned i=0;i<4;i++) data[UIREP_REF+1+i]=(unsigned char)(UICS_CLASS_LOCKBOX>>(8*i));
+        assert(uics_event_ok(2,UICS_OP,data,sizeof(data),&why));
+        uics_armed=armed;
+    }
+    /* the crate: X4's open in slot 905 of its vtable, something in it */
+    pnat_base=region;memset(crate,0,sizeof(crate));memset(vt,0,sizeof(vt));
+    vt[UICS_CRATE_OPEN_SLOT]=region+UICS_CRATE_OPEN;q=vt;memcpy(crate,&q,8);memcpy(crate+UICS_CRATE_WARES,&wares,8);
+    uics_crate_open_test=test_uics_crate_open;uics_slot_player_test=test_uics_part_player;test_uics_crate_opens=0;
+    pfslot_armed=1;pstk_capturing=1;
+    assert(!strcmp(uics_crate_run(0,crate),"scope") && !strcmp(uics_crate_run(PILOT_SLOTS+1,crate),"scope"));
+    pstk_scope_slot=0;assert(!uics_crate_run(1,crate) && test_uics_crate_opens==1 && test_uics_crate_opened==crate && test_uics_crate_player==test_uics_players[1]);
+    assert(!strcmp(uics_crate_run(1,crate),"empty") && test_uics_crate_opens==1);                  /* opened before: nothing */
+    {   unsigned char *b=crate+0x10;memcpy(crate+UICS_CRATE_DATA,&b,8);b+=8;memcpy(crate+UICS_CRATE_DATA+8,&b,8);}   /* data only */
+    pfslots[3].walking=1;pfslots[3].fpc=crate;
+    assert(!strcmp(uics_crate_run(3,crate),"scope") && test_uics_crate_opens==1);                  /* outside slot 3's scope */
+    pstk_scope_slot=PILOT_SLOTS;assert(!strcmp(uics_crate_run(3,crate),"scope"));                  /* another slot's scope */
+    pstk_scope_slot=3;pfslots[3].walking=0;assert(!strcmp(uics_crate_run(3,crate),"scope"));      /* seated */
+    pfslots[3].walking=1;assert(!uics_crate_run(3,crate) && test_uics_crate_opens==2 && test_uics_crate_player==test_uics_players[3]);
+    {uint64_t m=500;memcpy(crate+UICS_CRATE_MONEY,&m,8);}   /* money only */
+    pstk_scope_slot=0;vt[UICS_CRATE_OPEN_SLOT]=region+UICS_CRATE_OPEN+0x10;assert(!strcmp(uics_crate_run(1,crate),"crate"));   /* no crate now */
+    vt[UICS_CRATE_OPEN_SLOT]=region+UICS_CRATE_OPEN;assert(!strcmp(uics_crate_run(1,NULL),"crate"));                           /* gone */
+    pstk_scope_slot=2;pfslots[2].walking=1;pfslots[2].fpc=crate;assert(!strcmp(uics_crate_run(2,crate),"player") && test_uics_crate_opens==2);   /* no player 2 */
+    pstk_scope_slot=0;assert(!uics_crate_run(1,crate) && test_uics_crate_opens==3);
+    assert(uics_crate_applied==capplied+3 && uics_crate_stale==cstale+9 && uics_applied==applied+3 && uics_stale==stale+9);
+    {char out[640];assert(uics_status(out,sizeof(out))>0 && strstr(out," crates="));}
+    uics_crate_open_test=NULL;uics_slot_player_test=NULL;
+    for(unsigned k=0;k<=PILOT_SLOTS;k++) {pfslots[k].walking=walking[k];pfslots[k].fpc=fpc[k];}
+    pnat_base=saved_base;pfslot_armed=farmed;pstk_capturing=capturing;pstk_capture_slot=slot;pstk_scope_slot=scope;
+    InterlockedExchange64(&uics_applied,applied);InterlockedExchange64(&uics_stale,stale);
+    InterlockedExchange64(&uics_crate_applied,capplied);InterlockedExchange64(&uics_crate_stale,cstale);
+    puts("ui compslot: a crate opened for slots 1 and 3 with the acting player (slot k in its scope, walking), stale when gone, no crate or empty; the lockbox an event of every slot PASS");
+}
 static void test_ui_compslot(void) {
     {   const world_hash_find_fn raw=world_hash_find_raw;const uint64_t skipped=world_hash_dead_skipped;
         memset(test_census_object,0,sizeof(test_census_object));world_hash_find_raw=test_census_find;
@@ -520,6 +648,8 @@ static void test_ui_compslot(void) {
     }
     test_ui_compslot_goto();
     test_ui_compslot_scan();
+    test_ui_compslot_workbench();
+    test_ui_compslot_crate();
     test_ui_compslot_parts();
     {char out[512];assert(uics_status(out,sizeof(out)) && strstr(out," goto=") && strstr(out," compslot=") && strstr(out," last=") && strstr(out," seat=") && strstr(out," instant=") && strstr(out," terminal=") && strstr(out," hack=") && strstr(out," bombs="));}
     uics_perform_test[0]=uics_perform_test[1]=NULL;uics_export_test=NULL;uics_seen=uics_expected=0;uics_ran=0;

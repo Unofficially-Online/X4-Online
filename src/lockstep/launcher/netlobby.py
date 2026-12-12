@@ -54,7 +54,7 @@ LATE_OFFER_WAIT_S = 780   # a drop-in joiner: the files go from the saver's PC t
 PAGE_ROWS = (b'[X4LAN] LOBBY READY', b'[X4LAN] LOBBY SESSION_FILES')
 PAGE_WAIT_MARGIN_S = 5    # the page then hears 'session' and runs the session's files before the load second
 
-# The resync / restart IN PLACE (0.26.5.2 and 0.26.5.3: on by default; 0.26.5.4: OFF unless X4MP_INPLACE=1: inplace_on).
+# The resync / restart IN PLACE (0.26.5.2, 0.26.5.3 and again from 0.26.5.6: on by default; 0.26.5.4 / 0.26.5.5: off).
 # A gate DLL plays one session per X4 process, so every session of the release names INPLACE_COPIES byte copies of it
 # (native/x4lan_gate_64_<n>.dll, n = 2..INPLACE_COPIES+1, made by this launcher beside the extension's DLL) and the
 # kit's three switches (native_gate_again, its evict and release of the first session's players: the 10 Dec in-place
@@ -63,12 +63,21 @@ PAGE_WAIT_MARGIN_S = 5    # the page then hears 'session' and runs the session's
 # start menu as Exit to main menu does, the next round takes the continued session in place (LobbyGame.take) and the
 # probe there loads the next copy, which loads at the round's own common second (x4lan-arm-again.txt). Anything not
 # certain (no copy left, too little free memory, X4 not at its start menu in time, a take refused, any error) falls back
-# to the restart of before, said on the player's page and in the launcher's log. Without X4MP_INPLACE=1: the restart.
+# to the restart of before, said on the player's page and in the launcher's log. X4MP_INPLACE=0: always the restart.
 # 0.26.5.3: a kept X4's page requests count from its start menu on (request_start: never the ended game's LEAVE), and a
 # kept X4's round whose host or join ends without a start, or brings none in time, falls back too (InPlaceGuard).
 INPLACE_SWITCH = 'X4MP_INPLACE'
 INPLACE_COPIES = 8            # the probe's native_gate_again allows 1..8
 INPLACE_FREE_GIB = 3          # each game kept in an X4 holds about 1.2 GB more (10 Dec: 9.5, 10.9, 12.0 GB)
+# The memory safety net (norestart-14): before a round in place, this PC's X4 is restarted for that round instead (the
+# restart of before, on this PC only; the others stay kept) when the next load would likely not fit. Measured 12 Dec
+# (B1c, rc4, three clients, the gate's MEMORY rows): each in-place load added 1.43..1.61 GB of private bytes per X4
+# (11.6 -> 14.8 GB after two loads); the gate's gate.release gives most of its part back from the next kit on, but the
+# margin stays the measured growth until a live run shows the new one.
+INPLACE_GROWTH_GIB = 1.7      # private bytes one more load in place may add to this X4
+INPLACE_COMMIT_SPARE_GIB = 1  # beyond that: the load's own peak (peak_ws runs ~0.35 GB over ws), the rest of the PC
+INPLACE_RAM_SHARE = 0.9       # this X4's private bytes after the next load at most this share of the PC's RAM
+MEMORY_RESTART_TEXT = 'X4 restarts once on this PC to free memory.'
 INPLACE_MENU_WAIT_S = 120     # from the menu word to X4's start menu
 INPLACE_ROUND_WAIT_S = 900    # a kept X4's round: its start within this, else the restart of before (InPlaceGuard)
 INPLACE_GONE_S = 3            # a kept X4's round without a live host or join job this long: the restart of before
@@ -80,19 +89,21 @@ INPLACE_PAGE_STATE = ("return {phase = 'starting', lines = {'Resync: the continu
 
 
 def inplace_on(environ=None):
-    # 0.26.5.4: OFF unless X4MP_INPLACE=1 (in a three-player game of 0.26.5.3 both joiners' kept X4 crashed while
-    # writing a save a minute after a resync in place; until that is fixed a resync closes X4 and brings it back, as
-    # 0.26.5.1 did). Off, a session's config holds none of the in-place lines either (inplace_lines): 0.26.5.1's session.
-    return str((os.environ if environ is None else environ).get(INPLACE_SWITCH, '0')).strip() == '1'
+    # On unless X4MP_INPLACE=0. 0.26.5.4 / 0.26.5.5 had it off (a kept joiner's X4 crashed in its first save of the next
+    # round: the first session's script groups in X4's process-wide list; the gate detaches them at the take since
+    # 0.26.5.5, lockstep_again_values.h). 0.26.5.6 rc2 / rc3 had it off again (after resyncs in place the PCs' X4 numbered
+    # build tasks differently: a cancel found its task on one PC only); rc4: on again, the order and account ID maps made
+    # the same at every load and CancelConstruction naming its task by place (lockstep_id_maps.h, proven live with a
+    # control, 12 Dec). Off: a resync closes this PC's X4 and brings it back; its session's config still names the kit's
+    # switches (inplace_lines: the same on every PC of a game, whatever one PC's switch says).
+    return str((os.environ if environ is None else environ).get(INPLACE_SWITCH, '1')).strip() != '0'
 
 
-def inplace_lines(left, environ=None):
+def inplace_lines(left):
     """The session config's in-place lines: the kit's three switches (every session of the release, the same on every
-    PC) and the words' count of continued games left in this X4 (native_gate_inplace_left: words only). None at all
-    while in place is off (inplace_on): the gate then takes no image copy, does not watch for the menu word and keeps
-    its ID table as 0.26.5.1 did."""
-    if not inplace_on(environ):
-        return ''
+    PC, X4MP_INPLACE=0 or not: the gate's ID table work at a session's start and stop follows them, so one PC without
+    them would play a different session) and the words' count of continued games left in this X4
+    (native_gate_inplace_left: words only; 0 while in place is off on this PC: inplace_prepare)."""
     return (f'X4LAN_CONFIG.native_gate_again = {INPLACE_COPIES}\n'
             'X4LAN_CONFIG.native_gate_again_evict = true\n'
             'X4LAN_CONFIG.native_gate_again_release_players = true\n'
@@ -350,12 +361,7 @@ class LobbyGame:
             if self.proc is None or self.proc.poll() is not None or self.target is None or form.overlay is None:
                 return False
             overlay = Path(form.overlay)
-            try:
-                why = self.refusal(overlay, form.seed())
-                if why is None and self.leave_out(form) != self.leave:   # the DLCs X4 runs are fixed at its start
-                    why = 'the session\'s save was made with other DLCs than this X4 runs'
-            except Exception as error:   # noqa: BLE001 - any failure: X4 starts again with the session, said
-                why = f'the session could not be read ({type(error).__name__}: {error})'
+            why = self.take_refusal(form)
             if why is not None:
                 self.log(f'lobby: X4 starts again for the session {overlay.name}: {why}')
                 return False
@@ -372,6 +378,27 @@ class LobbyGame:
             self.form = form
             self.log(f'lobby: X4 pid {self.proc.pid} takes the session {overlay.name} in place: no restart')
             return True
+
+    def take_refusal(self, form):
+        """Why the running X4 cannot take this form in place (take: X4 then starts again with it), or None. Reads only:
+        what the page says before such a restart (restart_why) is what take decides."""
+        try:
+            why = self.refusal(Path(form.overlay), form.seed())
+            if why is None and self.leave_out(form) != self.leave:   # the DLCs X4 runs are fixed at its start
+                why = 'the session\'s save was made with other DLCs than this X4 runs'
+        except Exception as error:   # noqa: BLE001 - any failure: X4 starts again with the session, said
+            why = f'the session could not be read ({type(error).__name__}: {error})'
+        return why
+
+    def restart_why(self, form):
+        """Why X4 must close and start again for this form, or None (it runs it already, it takes it in place, or no X4
+        runs here: then X4 only starts)."""
+        with self.lock:
+            if self.proc is None or self.proc.poll() is not None or form.overlay is None or form.same(self.form):
+                return None
+            if self.target is None:
+                return 'this X4 cannot take a session in place'
+            return self.take_refusal(form)
 
     def refusal(self, overlay, seed):
         """Why this X4 cannot take the overlay in place, or None. X4 fixes at its start only the set of enabled
@@ -482,6 +509,7 @@ class LobbyGame:
                 self.requests_from = None
                 self.proc = self.launch(form)
                 self.record['pids'].append(self.proc.pid)
+                lobby.stamp_pid(self.record, self.proc.pid)
                 self.save_record()
                 self.note_start(form)
                 self.form = form
@@ -861,7 +889,7 @@ class LobbyBackend(netplay.Backend):
         records of the captures around it (3 Dec, R-MKM7/R-XDV7 had none). report.collect picks them by step
         (Sources.census: around the desync step when there is one, else the newest)."""
         from . import report
-        live, census = [], []
+        live, census, live_from = [], [], ()
         game_ = self.game
         try:   # machine.json's settings: this lane's disposable profile (its config.xml)
             machine = {'profile': profile.profile_dir(game_.profile_id)}
@@ -871,12 +899,15 @@ class LobbyBackend(netplay.Backend):
             folder = profile.profile_dir(game_.profile_id)
             live = [(f'client{game_.lane}/engine-output.log', game_.log_path),
                     (f'client{game_.lane}/x4lan-crash.txt', folder / 'x4lan-crash.txt')]
+            live += [(f'client{game_.lane}/{name}', folder / name) for name in report.RING_FILES]   # the desync rings
             census = [(f'client{game_.lane}', folder, self.started_at)]
             machine['log'] = game_.log_path
+            if log_start(game_):   # an X4 kept from the last round: this round's rows start there (the desync window)
+                live_from = ((f'client{game_.lane}/engine-output.log', log_start(game_)),)
         # .local is the runs folder's parent (repo/.local/runs in a release, where helper.log is; a test's own folder)
         runs = Path(self.o.runs)
         return report.Sources(local=runs.parent, runs=runs, current=self.run_dir, live=tuple(live), census=tuple(census),
-                              machine=machine)
+                              machine=machine, live_from=live_from)
 
     def idle_lines(self):
         own = self.kit_session()
@@ -1001,16 +1032,30 @@ class LobbyBackend(netplay.Backend):
         self.single = True
         return 'X4 starts again in your own profile, for single-player.'
 
-    def install_session(self, files, progress):
+    def restart_why(self, files):
+        """Why X4 closes and starts again for this session (install_session), or None: the page says it first."""
+        return self.game.restart_why(Form(files.overlay, files.snapshot, files.players))
+
+    def runs_story(self):
+        return bool(self.game.open() and self.game.story)
+
+    def install_session(self, files, progress, check=None):
         """X4 runs this session: it does already, it takes it in place (LobbyGame.take: no restart), or it starts with
-        it (the first start of this lobby, or a restart when the start-time files or the seed differ)."""
+        it (the first start of this lobby, or a restart when the start-time files or the seed differ). check: the job's
+        (netplay.Job.wanted), called right before X4 takes the session and again right before a restart: a cancelled
+        job never closes, restarts or changes X4 (lobbyfix-1, 11 Dec: a Continue cancelled at once closed X4 30 s
+        later, for its story overlay)."""
         form = Form(files.overlay, files.snapshot, files.players)
         if self.game.runs(form):
             self.note_played(files)
             return
         extension.verify_overlay(files.overlay)
         progress(0.1)
+        if check is not None:
+            check()
         if not self.game.take(form):
+            if check is not None:
+                check()
             self.game.start(form)
         self.note_played(files)
         progress(1.0)
@@ -1230,7 +1275,7 @@ def run_once(o, log=print, kept=None):
         # the X4 Online icon's wait (its first stage began it at the click) goes on here: X4's profile, X4, its menu
         progress.go_on(o.request or auto_request(o.auto))
     state_file = o.state / f'lobby-{o.lane}.json'
-    record = {'run': str(run_dir), 'views': [], 'pids': [], 'relay_pid': None, 'launcher': os.getpid()}
+    record = lobby.launcher_record(run_dir)   # the pid with its stamp: a reused pid is not this launcher (12 Dec)
 
     def save_record():
         state_file.write_text(json.dumps(record, indent=2) + '\n')
@@ -1240,6 +1285,7 @@ def run_once(o, log=print, kept=None):
             o, run_dir, record, save_record, log)
         record['views'].append(str(lobby_game.view))
         record['pids'].append(lobby_game.proc.pid)
+        lobby.stamp_pid(record, lobby_game.proc.pid)
         log(f'resync in place: this round plays in X4 pid {lobby_game.proc.pid} (kept open, session '
             f'{lobby_game.played + 1} of this X4)')
     else:
@@ -1264,6 +1310,7 @@ def run_once(o, log=print, kept=None):
                                 base_start=o.base_start or netkit.HOST_SESSION_START,
                                 auto_start=bool(getattr(o, 'auto', '') or getattr(o, 'auto_start', False)),
                                 start_after=int(getattr(o, 'start_after', 0) or 0), rejoin=getattr(o, 'rejoin', None),
+                                lane=int(getattr(o, 'lane', 0) or 0),
                                 relay_only=bool(getattr(o, 'relay_only', False)),
                                 dropin_direct=bool(getattr(o, 'dropin_direct', False)))
     flow = netplay.Flow(config, backend, log=log)
@@ -1669,7 +1716,7 @@ def hand_over(o, flow, lobby_game, result, log):
             return False
         if not rejoin.next_round(result, result.get('rejoin_info')):
             return False
-        if not inplace_on():   # the default: the restart of 0.26.5.1, with its own words (no 'this time')
+        if not inplace_on():   # X4MP_INPLACE=0: the restart of 0.26.5.1, with its own words (no 'this time')
             return False
         why = inplace_refusal(lobby_game)
         if why is None:
@@ -1681,7 +1728,8 @@ def hand_over(o, flow, lobby_game, result, log):
         why = f'{type(error).__name__}: {error}'
     log(f'{netkit.RESTART_MARK}: resync in place not possible this time ({why}): X4 closes and comes back by itself')
     try:
-        text = f'X4 closes this time and comes back by itself with the continued game ({why}).'
+        text = (f'{MEMORY_RESTART_TEXT} It comes back by itself with the continued game.' if memory_refusal(why) else
+                f'X4 closes this time and comes back by itself with the continued game ({why}).')
         flow.state.stick(resync={'phase': 'restarting', 'text': text[:netplay.LINE_MAX_CHARS], 'running': True,
                                  'news': text[:netplay.LINE_MAX_CHARS]})
         if lobby_game.target is not None:
@@ -1706,7 +1754,33 @@ def inplace_refusal(lobby_game):
         return 'the gate DLL copies are missing'
     if not netkit.beside_fits(INPLACE_FREE_GIB):
         return f'less than {INPLACE_FREE_GIB} GB of memory free'
+    return inplace_memory_refusal(getattr(getattr(lobby_game, 'proc', None), 'pid', None))
+
+
+def inplace_memory_refusal(pid, status=None, x4=None):
+    """Why the next load in place would likely not fit in this PC's memory, or None: Windows' commit left (RAM + page
+    file not yet promised) below INPLACE_GROWTH_GIB + INPLACE_COMMIT_SPARE_GIB, or this X4's private bytes plus
+    INPLACE_GROWTH_GIB above INPLACE_RAM_SHARE of the RAM. status / x4: tests' stand-ins for netkit.memory_status() and
+    netkit.process_memory(pid). Unknown figures (off Windows, X4 not readable): None (the load is tried as before)."""
+    status = netkit.memory_status() if status is None else status
+    x4 = netkit.process_memory(pid) if x4 is None else x4
+    gib = 1 << 30
+    if status:
+        need = (INPLACE_GROWTH_GIB + INPLACE_COMMIT_SPARE_GIB) * gib
+        if status.get('commit_available') is not None and status['commit_available'] < need:
+            return (f'memory: {status["commit_available"] / gib:.1f} GB of commit left, a load in place needs '
+                    f'{need / gib:.1f} GB')
+        if x4 and x4.get('private') is not None and status.get('total'):
+            after = x4['private'] + INPLACE_GROWTH_GIB * gib
+            if after > INPLACE_RAM_SHARE * status['total']:
+                return (f'memory: X4 holds {x4["private"] / gib:.1f} GB, {after / gib:.1f} GB after another load in place '
+                        f'(this PC has {status["total"] / gib:.1f} GB of RAM)')
     return None
+
+
+def memory_refusal(why):
+    """True for a refusal for want of memory (the page says MEMORY_RESTART_TEXT)."""
+    return isinstance(why, str) and (why.startswith('memory: ') or why.endswith('GB of memory free'))
 
 
 def to_start_menu(o, lobby_game, log, wait_s=None, poll_s=0.5):

@@ -174,6 +174,102 @@ class Launcher(unittest.TestCase):
         self.assertTrue(any('player 2 joined' in t for t in logs), logs)
 
 
+class LaneRecords(unittest.TestCase):
+    """12 Dec (live): a joiner was refused 'lane 2 is in use' after a crash: the lane's lobby-2.json named launcher pid
+    28784, which Windows had given to an unrelated program since. A lane is in use only while the very process its record
+    noted runs (pid + creation time; an older record: pid + an image of ours, never the pid alone). Real processes of
+    this PC (this test's own Python, a child Python); the lane's profile and view are not touched (mocked)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+        from unittest import mock
+        for name in ('unstage',):
+            patcher = mock.patch.object(lobby.profile, name, lambda *a, **k: None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.logs = []
+
+    def record(self, lane=2, **fields):
+        path = self.state / f'lobby-{lane}.json'
+        path.write_text(json.dumps({'run': 'r', 'views': [], 'pids': [], 'relay_pid': None, **fields}))
+        return path
+
+    def test_this_launchers_own_stamped_record_is_in_use(self):
+        record = lobby.stamp_pid({'launcher': os.getpid()}, os.getpid())
+        stamp = record['stamps'][str(os.getpid())]
+        self.assertTrue(stamp['created'] > 0 and stamp['image'].startswith('python'), stamp)
+        path = self.record(**record)
+        self.assertTrue(lobby.lane_in_use(self.state, 2, self.logs.append))
+        self.assertTrue(path.exists())
+        self.assertEqual(self.logs, [])
+
+    def test_a_pid_alive_with_another_creation_time_is_not_in_use_and_the_record_is_cleared(self):
+        stamp = lobby.process_stamp(os.getpid())
+        path = self.record(launcher=os.getpid(), stamps={str(os.getpid()): dict(stamp, created=stamp['created'] - 10_000_000)})
+        self.assertFalse(lobby.lane_in_use(self.state, 2, self.logs.append))
+        self.assertFalse(path.exists())
+        self.assertIn(f'lobby: lane 2\'s record names a process that is gone (its pid {os.getpid()} now belongs to another '
+                      'program): record cleared', self.logs)
+        self.assertIn('lobby: cleared what an earlier start left on lane 2', self.logs)
+
+    def test_an_old_record_counts_a_pid_only_with_an_image_of_ours(self):
+        path = self.record(launcher=os.getpid())                 # no stamps: this Python is an image of ours
+        self.assertTrue(lobby.lane_in_use(self.state, 2, self.logs.append))
+        self.assertTrue(path.exists())
+        from unittest import mock
+        with mock.patch.object(lobby, 'process_identity', lambda pid: (12345, 'openconsole.exe')):   # the pid reused
+            self.assertFalse(lobby.lane_in_use(self.state, 2, self.logs.append))
+        self.assertFalse(path.exists())
+        self.assertTrue(any('now belongs to another program' in line for line in self.logs), self.logs)
+
+    def test_an_ended_process_is_not_in_use(self):
+        import subprocess
+        child = subprocess.Popen([sys.executable, '-c', 'pass'])
+        child.wait()
+        path = self.record(launcher=child.pid, pids=[child.pid])
+        self.assertFalse(lobby.lane_in_use(self.state, 2, self.logs.append))
+        self.assertFalse(path.exists())
+
+    def test_same_process_rules(self):
+        stamp = lobby.process_stamp(os.getpid())
+        self.assertTrue(lobby.same_process(os.getpid(), stamp))
+        self.assertFalse(lobby.same_process(os.getpid(), dict(stamp, created=stamp['created'] + 1)))
+        self.assertFalse(lobby.same_process(os.getpid(), dict(stamp, image='x4.exe')))
+        self.assertTrue(lobby.same_process(os.getpid(), None))                       # old record: a Python is ours
+        self.assertFalse(lobby.same_process(os.getpid(), None, images=('x4',)))       # but not where an X4 is expected
+        self.assertFalse(lobby.same_process(0, stamp))
+        self.assertIsNone(lobby.process_stamp('not a pid'))
+
+
+class LaneRecord(unittest.TestCase):
+    """live-30 (12 Dec): a stale lobby-<lane>.json whose launcher id Windows had given to another process kept the lane
+    'in use' and refused the join. A record names its launcher with its stamp (creation time and image: LaneRecords)."""
+
+    def test_a_reused_launcher_id_does_not_hold_the_lane(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            record = lobby.launcher_record(Path(tmp) / 'run')
+            self.assertEqual(record['launcher'], os.getpid())
+            self.assertIn(str(os.getpid()), record['stamps'])
+            self.assertTrue(lobby.launcher_alive(record))   # this launcher: alive, its creation time matches
+            state = Path(tmp)
+            (state / 'lobby-2.json').write_text(json.dumps(record))
+            with mock.patch.object(lobby.profile, 'unstage'):
+                self.assertTrue(lobby.lane_in_use(state, 2, lambda text: None))
+                stamp = record['stamps'][str(os.getpid())]
+                reused = {**record, 'stamps': {str(os.getpid()): dict(stamp, created=stamp['created'] + 999)}}
+                self.assertFalse(lobby.launcher_alive(reused))   # the id names another process now
+                (state / 'lobby-2.json').write_text(json.dumps(reused))
+                lines = []
+                self.assertFalse(lobby.lane_in_use(state, 2, lines.append))
+                self.assertIn('cleared what an earlier start left on lane 2', lines[-1])
+                self.assertFalse((state / 'lobby-2.json').exists())
+            older = {key: value for key, value in record.items() if key != 'stamps'}
+            self.assertTrue(lobby.launcher_alive(older))   # an older record: the id and an image of ours (this Python)
+
+
 class Server(unittest.TestCase):
     """x4ls serve: every slot is a joiner's, a joiner proves the kit's key, the relay is the server's."""
     KEY = 'a1' * 32

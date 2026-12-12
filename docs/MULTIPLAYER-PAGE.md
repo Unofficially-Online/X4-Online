@@ -581,7 +581,10 @@ two behaviours of its own: Try again (the last HOST or join request sent again) 
   saved on the right (X4's dropdown text2, smaller, in the low-light colour), the whole save as the option's
   mouse-over; greyed out for a game with one save. Then one info line for the chosen save "start · Shared company/Own
   companies · Ana, Tobi · played 3:05 · saved 2026-12-01 21:40 (Before the gate)", and its `note` (else the row's) in the
-  warning colour when the host's own name is another slot's. The choice (`form.saves`, by the game's id) outlives
+  warning colour when the host's own name is another slot's. A save a player asked for says whose it is (saves-1,
+  11 Dec: every player's save is in every player's list): "Saved by Tobi: Our base" in its option and "... (Our base)
+  by Tobi" in the line (`by` of savedgames.save_row: the saver's chat name, else "Player K"; empty for the game's own
+  desync / host-left saves). The choice (`form.saves`, by the game's id) outlives
   redraws and new states while that save is listed. Continue sends `CONTINUE|<Visibility>|<chosen save's id>|<Game
   name, else the saved name>`. The rows of a menu without X4's frame: per game a button row (name, time of the newest
   save, the chosen save's line), a **Save** dropdown row (one text per option) when it has more than one save, and the

@@ -128,6 +128,7 @@ PROBE_OPTIONS = {
     'native_gate_anim_listeners': (('true', 'scopes'), (), None),
     'native_gate_undock_screen': (('true',), (), None),
     'native_gate_tempzone_local': (('true',), ('native_gate_runtime_ids_local',), None),
+    'native_gate_id_maps': (('true',), (), None),   # lockstep_id_maps.h
     'native_gate_pilot_chair': (('true',), (), None),
     'native_gate_pilot_helm': (('true',), (), None),
     'native_gate_pfslot_seed': (('true',), (), None),
@@ -1357,6 +1358,17 @@ def probe_rules(config_text, enabled):
             failures.append(dict(rule='native_gate_world_health_ticks needs native_gate_world_hash_stride', bits=['native_gate_world_hash_stride']))
         if not re.search(r"X4LAN_CONFIG\.native_gate_world_hash_watch\s*=\s*\{\s*['\"][0-9a-f]{16}['\"]", config_text):
             failures.append(dict(rule='native_gate_world_health_ticks needs native_gate_world_hash_watch', bits=['native_gate_world_hash_watch']))
+    # Diagnostic: hardware write watches on watch 1's hull and shield value, ticks first..last (at most 1800).
+    for value in re.findall(r'X4LAN_CONFIG\.native_gate_health_watch\s*=\s*([^\n;]+)', config_text):
+        value = value.strip()
+        if value in ('nil', 'false'): continue
+        window = re.fullmatch(r'\{\s*([0-9]+)\s*,\s*([0-9]+)\s*\}', value)
+        if not window or not 1 <= int(window[1]) < int(window[2]) <= int(window[1]) + 1800:
+            failures.append(dict(rule='native_gate_health_watch must be {first,last} ticks, 1 <= first < last <= first+1800', bits=[value]))
+        if not re.search(r'X4LAN_CONFIG\.native_gate_world_hash_stride\s*=\s*[0-9]', config_text):
+            failures.append(dict(rule='native_gate_health_watch needs native_gate_world_hash_stride', bits=['native_gate_world_hash_stride']))
+        if not re.search(r"X4LAN_CONFIG\.native_gate_world_hash_watch\s*=\s*\{\s*['\"][0-9a-f]{16}['\"]", config_text):
+            failures.append(dict(rule='native_gate_health_watch needs native_gate_world_hash_watch', bits=['native_gate_world_hash_watch']))
     for value in re.findall(r'X4LAN_CONFIG\.native_gate_viewpoint_standins\s*=\s*([^\s;]+)', config_text):
         if value in ('nil', 'false'): continue
         if value not in ('2', '3', '4', '5', '6', '7', '8'):

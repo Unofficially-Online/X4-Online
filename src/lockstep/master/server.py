@@ -48,6 +48,7 @@ LIST_MAX = 100                    # public games in one answer
 PREFIX = re.compile(r'(?:/[A-Za-z0-9._~-]+)*')
 LOOPBACK_PEERS = ('127.0.0.1', '::1', '::ffff:127.0.0.1')
 PROBE_TARGET_FIELDS = ('ip', 'host', 'address', 'target')
+JOINING_IDLE_MIN_S = 15.0         # a joiner before its ready that beats faster is gone after 3 missed beats, not sooner
 DRAIN_S = 2.0                     # a refused request body is read this long at most (a graceful close, not a reset)
 COMMON_HEADERS = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
 PAGE_HEADERS = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
@@ -437,6 +438,11 @@ class Master:
                 raise ApiError(409, 'incompatible', f'the game runs release {game.release}, you have {release}')
             name_key = body.get('name_key')
             name_key = name_key if isinstance(name_key, str) and games.SECRET.fullmatch(name_key) else None
+            launcher = body.get('launcher')
+            launcher = launcher if isinstance(launcher, str) and games.SECRET.fullmatch(launcher) else ''
+            beat_s = body.get('beat_s')
+            beat_s = float(beat_s) if type(beat_s) in (int, float) and 1 <= beat_s <= 60 else 0.0
+            retaken = self.retake(game, launcher)
             slot = game.free_slot(name_key)
             if slot is None:
                 if game.state == 'started' and not game.open_slots:
@@ -444,13 +450,16 @@ class Master:
                 raise ApiError(409, 'full', 'every slot of the game is taken')
             now = time.monotonic()
             player = games.Player(slot=slot, ticket=secrets.token_hex(16), host=False, ip=ip, joined=time.time(), seen=now,
-                                  name=games.clean_player_name(body.get('name')))
+                                  name=games.clean_player_name(body.get('name')), launcher=launcher, beat_s=beat_s)
             game.players[slot] = player
             game.touch()
             self.saw(game, player, ip)
             listed = {name: {'size': stored.size, 'sha256': stored.sha256} for name, stored in game.files.items()}
             state = game.state
         matched = ' (its saved slot)' if name_key and game.slot_keys.get(slot) == name_key else ''
+        if retaken is not None:
+            self.log(f'master: game {game.game_id}: slot {retaken} retaken by its own launcher (its earlier join, which '
+                     'never finished, is dropped)')
         self.log(f'master: game {game.game_id}: {ip} joined slot {slot}{matched} ({state})')
         return {'ticket': player.ticket, 'slot': slot, 'files': listed}
 
@@ -1283,15 +1292,40 @@ class Master:
         return (slot in game.open_slots and relay is not None and relay.dropin is not None
                 and not relay.dropin.played(slot))
 
+    def retake(self, game, launcher):
+        """A join from a launcher that holds a slot already (lobbyfix-3, 12 Dec: its first attempt died half-way, a
+        failed download, a crash, a stalled job; its retries were refused 'every slot is taken' while its own dead attempt
+        held the place): that earlier join is dropped and its slot is free for this one. Only before the start, or a
+        drop-in slot the relay never took. The slot (or None)."""
+        if not launcher:
+            return None
+        for slot, player in list(game.players.items()):
+            if (not player.host and player.launcher == launcher
+                    and (game.state == 'lobby' or self.unplayed(game, slot))):
+                del game.players[slot]
+                game.away.pop(slot, None)
+                game.touch()
+                return slot
+        return None
+
+    def idle_limit(self, player):
+        """How long a joined player may send nothing: a joiner that announced its heartbeat period and is not ready yet
+        (downloading, building, starting X4) is gone after 3 missed beats (at least JOINING_IDLE_MIN_S), else
+        player_idle_s."""
+        if player.beat_s and not player.ready:
+            return min(self.limits.player_idle_s, max(JOINING_IDLE_MIN_S, 3 * player.beat_s))
+        return self.limits.player_idle_s
+
     def drop_idle_players(self, game, now):
-        """Players that sent nothing for player_idle_s leave: in the lobby any but the host, in a running game a drop-in
-        player whose join the relay never took (its slot is free again)."""
+        """Players that sent nothing for their idle limit leave: in the lobby any but the host, in a running game a
+        drop-in player whose join the relay never took (its slot is free again)."""
         idle = [slot for slot, player in game.players.items()
-                if not player.host and now - player.seen > self.limits.player_idle_s
+                if not player.host and now - player.seen > self.idle_limit(player)
                 and (game.state == 'lobby' or self.unplayed(game, slot))]
         for slot in idle:
+            limit = self.idle_limit(game.players[slot])
             del game.players[slot]
-            self.log(f'master: game {game.game_id}: slot {slot} left (no request for {self.limits.player_idle_s:g} s)')
+            self.log(f'master: game {game.game_id}: slot {slot} left (no request for {limit:g} s)')
         if idle:
             game.touch()
 

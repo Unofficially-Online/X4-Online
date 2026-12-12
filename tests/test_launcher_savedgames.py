@@ -306,6 +306,74 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(saves.chat_name('%E2%9C%93ok'), '✓ok')
 
 
+class EveryPlayersSaveTests(unittest.TestCase):
+    """saves-1 (11 Dec, 0.26.5.5: "when they save the game it doesn't show up"): a save pressed by player 2 or 3 is made by
+    every client at one step; each PC's launcher keeps its own client's copy under the name the player gave it, its
+    Continue list shows it with who saved it, and any of the players can host a Continue of it as its own slot."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.session = {'players': 3, 'mode': 'coop', 'base_start': 'x4ep1_gamestart_discover',
+                        'saved_game': {'id': 'd' * 16, 'name': 'Friday coop', 'played_ticks': 0}}
+
+    def pc(self, slot):
+        """The PC of player `slot`: its own runs folder, its X4 is client 1 of its own launcher (a netplay lane)."""
+        context = {'session': self.session, 'recipe': {'kind': 'x4ls-play-recipe'}, 'spec': None, 'overlay': 'o'}
+        keeper = saves.Collector(self.root / f'pc{slot}/runs/run1/saves', keep=2, tick_hz=30, log=lambda *_: None,
+                                 context=context, saved_game={'name': 'Friday coop', 'slot': slot})
+        return keeper, self.root / f'pc{slot}/profile/save', self.root / f'pc{slot}/runs'
+
+    def save(self, keeper, folder, name, tick, asked_by, save_file, body):
+        (folder / 'mpsave').mkdir(parents=True, exist_ok=True)
+        (folder / f'mpsave/s{tick}.xml.gz').write_bytes(body)
+        for slot, chat in ((1, 'Ana'), (2, 'Tobi'), (3, 'Cleo')):
+            keeper.line(1, f'[X4LAN] NATIVE_GATE SAVE_SLOT name={name}-t{tick} tick={tick} slot={slot} player=50{slot} '
+                           f'ship=100{slot} walking=0 inventory=- research=- active=- chat={chat} at={tick - 25}', folder)
+        keeper.line(1, f'[X4LAN] NATIVE_GATE PLAYER_SAVE saved name={name}-t{tick} tick={tick} file=mpsave/s{tick}.xml.gz '
+                       f'bytes={len(body)} sha256={hashlib.sha256(body).hexdigest()} ms=100 slot={asked_by} save={save_file} '
+                       f'at={tick + 2}', folder)
+        keeper.poll()
+
+    def test_a_save_by_player_2_and_by_player_3_is_in_every_players_list_and_any_player_can_continue_it(self):
+        lists = {}
+        for k in (1, 2, 3):
+            keeper, folder, runs = self.pc(k)
+            # each client's file differs in a few bytes (X4 writes its own player's name): each PC keeps its own copy
+            self.save(keeper, folder, 'Our_base', 3000, 2, 'save_001', f'world 3000 pc{k}'.encode())
+            self.save(keeper, folder, 'quicksave', 3600, 3, 'quicksave', f'world 3600 pc{k}'.encode())
+            self.save(keeper, folder, 'desync', 4200, 1, 'desync', f'world 4200 pc{k}'.encode())
+            kept = sorted(p.name for p in (runs / 'run1/saves/player').glob('*.xml.gz'))
+            self.assertEqual(kept, ['Our_base-t3000.xml.gz', 'desync-t4200.xml.gz', 'quicksave-t3600.xml.gz'])
+            self.assertEqual(list(folder.glob('**/*.xml.gz')), [])   # nothing left in the session profile's save folder
+            rows = savedgames.page_rows(runs)
+            self.assertEqual(len(rows), 1)
+            lists[k] = rows[0]
+        for k, row in lists.items():
+            self.assertEqual((row['game'], row['slot']), ('d' * 16, k))   # one game; this PC plays its own slot
+            self.assertEqual([(s['save'], s['by']) for s in row['list']],
+                             [('desync', ''), ('quicksave', 'Cleo'), ('Our_base', 'Tobi')])
+            self.assertTrue(all(s['slot'] == k for s in row['list']))
+            self.assertIn(f'You play player {k}', row['list'][2]['note'])
+            # player k hosts a Continue of player 2's save: the save it finds is its own copy, played as its own slot
+            found = savedgames.find(self.root / f'pc{k}/runs', row['list'][2]['id'])
+            self.assertEqual((found['label'], found['by'], savedgames.own_slot(found)), ('Our_base', 2, (k, 'saved')))
+            self.assertEqual(savedgames.slot_keys(found, host_slot=k),
+                             {str(j): savedgames.name_key(n) for j, n in ((1, 'Ana'), (2, 'Tobi'), (3, 'Cleo')) if j != k})
+
+    def test_a_save_by_a_player_without_a_chat_name_says_its_slot(self):
+        keeper, folder, runs = self.pc(1)
+        (folder / 'mpsave').mkdir(parents=True, exist_ok=True)
+        body = b'world'
+        (folder / 'mpsave/s900.xml.gz').write_bytes(body)
+        keeper.line(1, f'[X4LAN] NATIVE_GATE PLAYER_SAVE saved name=test_save_1-t900 tick=900 file=mpsave/s900.xml.gz '
+                       f'bytes=5 sha256={hashlib.sha256(body).hexdigest()} ms=100 slot=2 save=save_001 at=902', folder)
+        keeper.poll()
+        save = savedgames.page_rows(runs)[0]['list'][0]
+        self.assertEqual((save['save'], save['by']), ('test_save_1', 'Player 2'))
+
+
 class RequestTests(unittest.TestCase):
     def test_continue_requests(self):
         request = netplay.parse_request('CONTINUE|1|0123456789abcdef|Friday coop')
@@ -464,6 +532,7 @@ class FlowTests(unittest.TestCase):
 
         flow = netplay.Flow.__new__(netplay.Flow)
         flow.backend, flow.state, flow.log = Backend(), netplay.State(), lambda *_: None
+        flow.job = None   # not the flow's job: its page lines are not shown
         older_id = hashlib.sha256(older.read_bytes()).hexdigest()[:16]
         job = nethost.HostJob(flow, netplay.parse_request(f'CONTINUE|0|{older_id}|'))
         job.progress = lambda *_: None

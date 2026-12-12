@@ -6,7 +6,10 @@ Every session client writes, after each published census capture but the first, 
 (native_gate_world_record, lockstep_world_hash.h: x4lan-census-<k>.txt, the last N captures; x4ls collects them into the
 client's run folder): the header 'WORLD_RECORD_1 tick=T objects=O changed=C rows=R state=S' and one row per object whose
 hashes changed since the capture before: saved key, type (vtable RVA), flags, parent key and the first 8 bytes of the
-topology, health, motion and timing hashes.
+topology, health, motion and timing hashes; record 2 (12 Dec, 'WORLD_RECORD_2') adds the raw health the health hash took:
+the hull double's bits, the shield value's bits and the shield's changed time's bits ('-' x16 where the object has none).
+A differing object whose two rows hold raw health prints both clients' numbers (hull=A|B, shield=A|B), so a split names
+the values and not only that the hashes differ. Records of both versions are read.
 
 For each capture tick both folders hold, the clients agree when their states (the four roots) agree. At the first capture
 whose states differ after one that agreed, the record names every differing object exactly: one listed by both clients
@@ -21,26 +24,38 @@ import struct
 from pathlib import Path
 
 DOMAINS = ('topology', 'health', 'motion', 'timing')
-HEADER = re.compile(r'^WORLD_RECORD_1 tick=(\d+) objects=(\d+) changed=(\d+) rows=(\d+) state=(\S+)$')
-ROW = re.compile(r'^([0-9a-f]{16}) ([0-9a-f]{8}) ([0-9a-f]{8}) ([0-9a-f]{16})((?: [0-9a-f]{16}){4})$')
+HEADER = re.compile(r'^WORLD_RECORD_([12]) tick=(\d+) objects=(\d+) changed=(\d+) rows=(\d+) state=(\S+)$')
+ROW = re.compile(r'^([0-9a-f]{16}) ([0-9a-f]{8}) ([0-9a-f]{8}) ([0-9a-f]{16})((?: [0-9a-f]{16}){4})((?: (?:[0-9a-f]{16}|-{16})){3})?$')
+RAW = ('hull', 'shield', 'shield_changed')
+
+
+def raw_value(bits):
+    """'-' for a missing field, else the double the 16 hex digits hold (repr) and the bits."""
+    if bits is None or bits.startswith('-'):
+        return '-'
+    return f"{struct.unpack('<d', struct.pack('<Q', int(bits, 16)))[0]!r}({bits})"
 
 
 def read_record(path):
-    """{'tick', 'objects', 'changed', 'rows', 'state', 'items': {saved: (type, flags, parent, (h0, h1, h2, h3))}} of one file."""
+    """{'tick', 'objects', 'changed', 'rows', 'state', 'version', 'items': {saved: (type, flags, parent, (h0, h1, h2, h3))},
+    'raw': {saved: (hull, shield, shield_changed)}} of one file (raw: record 2's hex fields, '-' x16 for none; empty for 1)."""
     lines = Path(path).read_text(encoding='ascii').splitlines()
     m = HEADER.match(lines[0]) if lines else None
     if not m:
         raise ValueError(f'{path}: not a census record')
-    items = {}
+    version = int(m.group(1))
+    items, raw = {}, {}
     for line in lines[1:]:
         r = ROW.match(line)
-        if not r:
+        if not r or (r.group(6) is None) != (version == 1):
             raise ValueError(f'{path}: bad row {line[:80]!r}')
         items[r.group(1)] = (r.group(2), r.group(3), r.group(4), tuple(r.group(5).split()))
-    if len(items) != int(m.group(4)):
-        raise ValueError(f'{path}: {len(items)} rows, the header says {m.group(4)}')
-    return {'tick': int(m.group(1)), 'objects': int(m.group(2)), 'changed': int(m.group(3)), 'rows': int(m.group(4)),
-            'state': m.group(5), 'items': items}
+        if r.group(6):
+            raw[r.group(1)] = tuple(r.group(6).split())
+    if len(items) != int(m.group(5)):
+        raise ValueError(f'{path}: {len(items)} rows, the header says {m.group(5)}')
+    return {'tick': int(m.group(2)), 'objects': int(m.group(3)), 'changed': int(m.group(4)), 'rows': int(m.group(5)),
+            'state': m.group(6), 'version': version, 'items': items, 'raw': raw}
 
 
 def records(folder):
@@ -52,9 +67,20 @@ def records(folder):
     return out
 
 
+def raw_pair(a, b, saved):
+    """{'hull': (A, B), ...} of an object's raw health in two records (record 2), only the fields that differ; None when
+    neither row holds raw health."""
+    x, y = a.get('raw', {}).get(saved), b.get('raw', {}).get(saved)
+    if x is None and y is None:
+        return None
+    x, y = x or ('-' * 16,) * 3, y or ('-' * 16,) * 3
+    return {name: (p, q) for name, p, q in zip(RAW, x, y) if p != q}
+
+
 def differing(a, b):
-    """[(saved, side, type, parent, domains)] of two records of one tick: listed by both with other hashes ('both'), or by one
-    only ('a' / 'b': it changed on that client alone). domains: the differing ones ('changed' for a one-sided row)."""
+    """[(saved, side, type, parent, domains, raw)] of two records of one tick: listed by both with other hashes ('both'), or by
+    one only ('a' / 'b': it changed on that client alone). domains: the differing ones ('changed' for a one-sided row). raw:
+    raw_pair (record 2), None without raw health."""
     out = []
     for saved in sorted(set(a['items']) | set(b['items'])):
         x, y = a['items'].get(saved), b['items'].get(saved)
@@ -64,10 +90,10 @@ def differing(a, b):
             domains = [d for d, p, q in zip(DOMAINS, x[3], y[3]) if p != q]
             if x[:3] != y[:3]:
                 domains = ['type/flags/parent'] + domains
-            out.append((saved, 'both', x[0], x[2], domains))
+            out.append((saved, 'both', x[0], x[2], domains, raw_pair(a, b, saved)))
         else:
             row = x or y
-            out.append((saved, 'a' if x else 'b', row[0], row[2], ['changed']))
+            out.append((saved, 'a' if x else 'b', row[0], row[2], ['changed'], raw_pair(a, b, saved)))
     return out
 
 
@@ -142,10 +168,12 @@ def main(argv=None):
             continue
         exact = 'exact (the capture before agreed)' if e['exact'] else 'a lead (no agreeing capture recorded before it)'
         print(f"tick {e['tick']}: roots differ in {', '.join(e['roots'])}; {len(e['objects'])} objects, {exact}")
-        for saved, side, kind, parent, domains in e['objects'][:args.limit]:
+        for saved, side, kind, parent, domains, raw in e['objects'][:args.limit]:
             name = f" {names.get(kind, '')}" if names else ''
             only = '' if side == 'both' else f' (a row on client {side.upper()} only)'
             print(f"  {saved} type={kind}{name} parent={parent} {'/'.join(domains)}{only}")
+            for field, (p, q) in (raw or {}).items():
+                print(f"      {field}: A={raw_value(p)} B={raw_value(q)}")
     if args.json:
         args.json.write_text(json.dumps(report, indent=1) + '\n')
     return 0

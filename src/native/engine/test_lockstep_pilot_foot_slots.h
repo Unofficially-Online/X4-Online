@@ -184,9 +184,32 @@ static void test_pilot_foot_slots_block(unsigned char *region,unsigned char *inp
     /* A canonical bank byte changed inside the scope (X4 writing slot 1's bank there) fails the leave. */
     assert(pslot_enter(2));f->bank[0x4b]^=1;assert(!pslot_leave(2));f->bank[0x4b]^=1;region[0x38f4e8b]=0;
     memset(f->bank,0,sizeof(f->bank));
-    /* The pass from take installs the call at 9fe604 on the slots' near page; nobody walks yet. */
-    assert(pfslot_pass(6) && !pfslot_hook_installed && pfslot_pass(7) && pfslot_hook_installed && !strcmp(pfslot_stage,"live"));
+    /* The session's first pass installs the call at 9fe604 on the slots' near page (stage early before take, live from take);
+     * nobody walks yet. */
+    assert(pfslot_pass(6) && pfslot_hook_installed && !strcmp(pfslot_stage,"early") && pfslot_pass(7) && pfslot_hook_installed && !strcmp(pfslot_stage,"live"));
     {int32_t at;memcpy(&at,region+PFSLOT_CALL_SITE+1,4);assert(region[PFSLOT_CALL_SITE]==0xe8 && region+PFSLOT_CALL_SITE+5+at==pslot_page+PFSLOT_STUB);}
+    /* 12 Dec (desync-12, the owner's rc1 game): before the window (stats.issued < pilot_start) X4's own walking update gets
+     * the bank's start state, whatever this client's handlers left in it (a key held, a mouse look, the double-tap clock);
+     * this client's own context bytes (0x38f4e7c requested, 0x38f4e7d active, the counter 0x38f4e80) stay. From pilot_start
+     * on the bank passes as it is. */
+    {   void (*hooked)(void*)=(void(*)(void*))(region+PFSLOT_CALL_SITE+5+*(int32_t*)(region+PFSLOT_CALL_SITE+1));
+        const uint64_t issued=stats.issued;const LONG64 early=pfslot_early;float x0;memcpy(&x0,test_pfslot_fpc1+0x100,4);
+        const float look=0.5f;const double tap=3.0;double clock=0;float seen=1;
+        stats.issued=6;region[0x38f4e8b]=1;memcpy(region+0x38f4e48,&look,4);memcpy(region+0x38f4e54,&look,4);memcpy(region+0x38f4e70,&tap,8);
+        region[PFOOT_FP_REQUESTED]=1;region[PFOOT_ACTIVE]=1;*(uint32_t*)(region+PFOOT_COUNTER)=2;region[0x38f4e79]=1;
+        test_pfslot_updates=0;hooked(test_pfslot_fpc1);
+        memcpy(&clock,region+0x38f4e70,8);memcpy(&seen,region+0x38f4e48,4);
+        assert(test_pfslot_updates==1 && !test_pfslot_update_key[0] && !region[0x38f4e8b] && seen==0.0f && clock==-1.0 && !region[0x38f4e79] &&
+               region[PFOOT_FP_REQUESTED]==1 && region[PFOOT_ACTIVE]==1 && *(uint32_t*)(region+PFOOT_COUNTER)==2 && pfslot_early==early+1);
+        memcpy(&seen,region+0x38f4e54,4);assert(seen==0.0f);
+        region[PFOOT_ACTIVE]=0;region[0x38f4e8b]=1;hooked(test_pfslot_fpc1);assert(!region[PFOOT_ACTIVE] && !test_pfslot_update_key[1] && pfslot_early==early+2);
+        /* From the window's start: X4's update on the bank as it is. */
+        stats.issued=10;region[PFOOT_ACTIVE]=1;region[0x38f4e8b]=1;memcpy(region+0x38f4e48,&look,4);hooked(test_pfslot_fpc1);
+        memcpy(&seen,region+0x38f4e48,4);assert(test_pfslot_update_key[2]==1 && seen==look && pfslot_early==early+2);
+        {char row[1024],want[48];snprintf(want,sizeof(want)," early=%lld stand_seed=",(long long)(early+2));assert(pfslot_status(row,sizeof(row)) && strstr(row,want));}
+        region[0x38f4e8b]=0;memset(region+0x38f4e48,0,4);region[PFOOT_FP_REQUESTED]=0;region[PFOOT_ACTIVE]=0;region[0x38f4e79]=0;
+        *(uint32_t*)(region+PFOOT_COUNTER)=0;memset(region+0x38f4e70,0,8);
+        memcpy(test_pfslot_fpc1+0x100,&x0,4);stats.issued=issued;test_pfslot_updates=0;}
     pnat_input=input;pstk_capturing=1;pstk_capture_slot=2;
     /* Live footlook4 (the death module off, as foot_slots and bodies require): slot 1's GET_UP applied, X4 deleted its
      * PlayerController (716e20 -> 70e0f0) and 9fc550 answers none, but the pass has not seen it yet: the latched pointer

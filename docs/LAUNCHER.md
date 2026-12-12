@@ -640,6 +640,12 @@ pilots). Switches: `--window`, `--play-mode`, `--no-pace`, `--long`, `--world-sc
   hits, schedule `moved`, pathing bank) are local bookkeeping and also appear in
   passing runs. A UIElement KillEvent (no draws) can land one frame apart; it only
   changes the EVENT_RNG keyset.
+  Correction (11 December 2026): `0x4d8110` is the unit CAPACITY (macro base plus
+  unit storage components, cached at +0x680 with a dirty byte +0x684; no draws, no
+  events). A blocked UI query returned the cache even when dirty, so a ship whose
+  capacity the simulation had not computed yet showed 0 and the ship configuration
+  menu's Drones block turned red ("N / 0", nothing to add). A UI query now gets the
+  true capacity without writing the cache (`ul_units_peek`).
 - **First 2-hour soak with 'key' (2 November 2026):** digest mismatch at 17,700
   (9.8 min). Every drawing event row agreed to the end; the first simulation
   difference was one extra formation transform (GetTargetPositionForWingMan, a
@@ -996,10 +1002,18 @@ pilots). Switches: `--window`, `--play-mode`, `--no-pace`, `--long`, `--world-sc
     (`SaveRequest`) answers with `X4LAN_Saves.Request` and `X4LAN_Saves.RequestTime` (player.age), and the probe makes
     the save as a milestone's (2 s after that time plus 60 ticks; waits while player 1 walks; one person's save at a
     time). Rows `PLAYER_SAVE asked / reached / armed / saved / postponed / dropped`, `ERROR PLAYER_SAVE_FAILED`; the asking
-    player sees "saving the game for every player..." and "game saved (<name>)" on their own screen only. Collected as
-    `RUN/saves/player/<name>-t<T>.xml.gz` and `.json` (`asked_by`, `save_name`, `save_file`). The save menu key opens the
+    player sees "saving the game for every player..." and then "Saved for everyone: <name> (Multiplayer page, Continue a
+    game)"; every other player sees "<chat name or Player K> saved the game for everyone: <name> (...)" (saves-1, 11 Dec:
+    players reported that their saves did not show up: X4's own save list in a session stays empty, the
+    gate writes `mpsave/s<T>` and the launcher moves it out, so the lines say where the save is). A player whose save was
+    dropped because another was on its way is told that one is theirs ("... (your save is this one)"). The game's own
+    saves (`desync`, `hostleft`, `long`) keep their own lines. Collected on EVERY PC of the game (host and joiners alike,
+    each its own client's copy) as `RUN/saves/player/<name>-t<T>.xml.gz` and `.json` (`asked_by`, `save_name`,
+    `save_file`); each PC's Continue a game lists it with who saved it ("Saved by Ana: <name>", savedgames `by`), and any
+    player can host a Continue of it as its own slot. The save menu key opens the
     menu's save page. Load stays off in a session: `LoadGame` is held by the Lua guard too (play overlays since 25 Nov)
-    and the load keys are refused, each said once ("loading a saved game is off during a session"). With `save=false`
+    and the load keys are refused, each said once ("loading a saved game is off during a multiplayer game: its saves are
+    on the Multiplayer page (Continue a game)"). With `save=false`
     (Linux clients, open slots) a person who asks is told that saving is off in this game.
   - **What is not kept** (the gate's own state): players 2..N's player objects (new ones at the take, in their saved
     ships; a player on foot sits again; their encyclopedia, map knowledge and blackboard values of their own are not
@@ -1186,7 +1200,15 @@ pilots). Switches: `--window`, `--play-mode`, `--no-pace`, `--long`, `--world-sc
   of its rate and input delay; `tools/dev/journal_replay.py prepare RUN SESSION OUT [--dll DLL] [--set LINE]` makes that copy (the
   originals are only read) and prints the play line with the recorded plan. One slot alone: `-- ... --replay-absent 1`
   serves slot 1's proposals from the journal without a client for it (no report of its awaited) and x4ls play starts
-  only the other clients, so one X4 replays slot 2 (`X4LS_FIRST_PROFILE` picks its profile). What the people saw (an open
+  only the other clients, so one X4 replays slot 2 (`X4LS_FIRST_PROFILE` picks its profile). A continued game the relay
+  stood in for some saved players (its relay log's `RELAY STAND_IN slots=..`; the journal has no rows of theirs) is
+  replayed with the session's own `--clients` and `-- ... --stand-in K` (never `--replay-absent K`, whose permits name no
+  drop, so every gate takes K for a played slot without records: 155 stock_missing_slot at its first pilot tick): the relay
+  stands in for K again from tick 0 with the drop mask (refused unless it matches the recorded line, `--replay-log`), makes
+  the game's later drops again at their recorded ticks, and x4ls starts no client for K. x4ls sets X4LAN_REPLAY_INPUTS=1 for
+  X4 itself when the relay arguments hold `--replay-journal`. `journal_replay.py prepare RUN OUT` (the session from the run's
+  launcher.log) writes all of that into the play line; `journal_replay.py line OUT` prints it again; `journal_replay.py
+  compare RECORDED REPLAYED` names each slot's first step whose digest left the recording. What the people saw (an open
   map, their camera) is not replayed: a split that comes from a local view may not come back. A client's own pilot and
   stock records are taken from the journal too (no echo check while replaying). Its own nav octree reports come from the
   journal as well, so an index can be agreed before this client's build of it is done (live, a client reports only what

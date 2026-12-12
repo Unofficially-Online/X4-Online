@@ -482,6 +482,13 @@ static void test_runtime_ids_local(void) {
         TEST_RID_ROUTE(RID_ROUTE_SHARED,0x3d2431,0x7429dc,0x5152f2,0x812932,0x8e2716);         /* not a view site */
         TEST_RID_ROUTE(RID_ROUTE_SHARED,0xd7313c,0xd74acb,0x89a7d0,0x121c225);                 /* a UI site: shared at the load */
         TEST_RID_ROUTE(RID_ROUTE_SHARED,0x3d2431);                                            /* one frame: no site */
+        rid_load_effect_depth=0;
+        TEST_RID_ROUTE(RID_ROUTE_VIEW,0xaddb73);           /* the load's ICom message (its direct caller, the one frame the load keeps) */
+        TEST_RID_ROUTE(RID_ROUTE_VIEW,0xae885a);           /* ... and the message config listener's call */
+        TEST_RID_ROUTE(RID_ROUTE_SHARED,0xaddb74);TEST_RID_ROUTE(RID_ROUTE_SHARED,0xada800);   /* not a call site; a body: shared */
+        TEST_RID_ROUTE(RID_ROUTE_SHARED,0xaddb73,0xada912);   /* a full stack at the load (not the load's one frame): shared */
+        TEST_RID_ROUTE(RID_ROUTE_SHARED,0xac472d);           /* a UI call site at the load: shared, as before */
+        rid_load_effect_depth=1;
         InterlockedExchange(&rid_local_on,0);TEST_RID_ROUTE(RID_ROUTE_SHARED,0x3d2431,0x7429dc,0x8e1b44,0x95bb77,0xd72456);
         InterlockedExchange(&rid_local_on,1);rid_load_effect_depth=0;rid_sealed=1;
         /* Body ends are exact. */

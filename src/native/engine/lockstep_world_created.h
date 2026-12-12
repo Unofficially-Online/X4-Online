@@ -68,6 +68,10 @@
  * and the clients parted from tick 23. So: 2^23 notes (committed, touched only as far as the load goes), as many
  * candidates as one resolve pass holds, and a skipped set is a watched counter (ERROR DEGRADED load_skipped). */
 /* The Linux gate (linux/gate_world_created.h) has its own hook, reads, macro and class lookups. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #ifndef CREATED_OWN_PLATFORM
 #define CREATED_ENTRY 0xcc220u
 #define CREATED_THUNK 448u
@@ -279,6 +283,7 @@ static void *created_alloc(size_t bytes);
 static int created_load_stacks_arm(uint64_t min) {
     if(!min) return 0;
     if(!created_load_stack && !(created_load_stack=created_alloc(sizeof(*created_load_stack)*CREATED_LOAD_STACKS))) return 0;
+    SESSION_BUFFER(created_load_stack);   /* gate.release */
     created_load_stack_min=min;return 1;
 }
 static void created_load_stack_note(uint64_t runtime) {
@@ -634,6 +639,9 @@ static int created_allocate(int rows) {
     if(!created_parents) created_parents=created_alloc(sizeof(*created_parents)*CREATED_BATCH_MAP);
     if(!created_ordinals) created_ordinals=created_alloc(sizeof(*created_ordinals)*CREATED_BATCH_MAP);
     if(rows && !created_ring) created_ring=created_alloc(sizeof(*created_ring)*CREATED_LOG);
+    SESSION_BUFFER(created_pending);SESSION_BUFFER(created_batch);SESSION_BUFFER(created_live);SESSION_BUFFER(created_by_runtime);
+    SESSION_BUFFER(created_by_id);SESSION_BUFFER(created_candidates);SESSION_BUFFER(created_parents);SESSION_BUFFER(created_ordinals);
+    SESSION_BUFFER(created_ring);   /* gate.release (lockstep_mem_count.h) */
     return created_pending && created_batch && created_live && created_by_runtime && created_by_id && created_candidates &&
            created_parents && created_ordinals && (!rows || created_ring);
 }

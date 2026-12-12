@@ -1043,6 +1043,18 @@ class SimulationCameraOptionTests(unittest.TestCase):
             self.assertEqual(len(self.failures(BASE+stride+watch+"X4LAN_CONFIG.native_gate_world_health_ticks = %s\n" % bad, key)), 1, bad)
         self.assertEqual(self.failures(BASE+"X4LAN_CONFIG.native_gate_world_health_ticks = nil\n", key), [])
 
+    def test_health_watch(self):
+        key = 'health_watch'
+        stride = "X4LAN_CONFIG.native_gate_world_hash_stride = 1800\n"
+        watch = "X4LAN_CONFIG.native_gate_world_hash_watch = {'000000000005e121'}\n"
+        on = "X4LAN_CONFIG.native_gate_health_watch = {1801, 3600}\n"
+        self.assertEqual(self.failures(BASE+stride+watch+on, key), [])
+        self.assertEqual(len(self.failures(BASE+watch+on, key)), 1)
+        self.assertEqual(len(self.failures(BASE+stride+on, key)), 1)
+        for bad in ('{0, 600}', '{600, 600}', '{1, 1802}', '{540}', "'540'", 'true'):
+            self.assertEqual(len(self.failures(BASE+stride+watch+"X4LAN_CONFIG.native_gate_health_watch = %s\n" % bad, key)), 1, bad)
+        self.assertEqual(self.failures(BASE+"X4LAN_CONFIG.native_gate_health_watch = nil\n", key), [])
+
     def test_speak_timer_values(self):
         key = 'native_gate_speak_timer'
         self.assertEqual(self.failures(BASE+"X4LAN_CONFIG.native_gate_speak_timer = true\n", key), [])

@@ -7,6 +7,8 @@ static uint64_t *test_ul_word_ptr;
 static uint64_t *test_ul_word(void) {return test_ul_word_ptr;}
 static uint64_t test_ul_seen;
 static uint64_t test_ul_trade_native(void *c,uint64_t f,uint64_t a3,uint64_t a4) {(void)c;(void)f;(void)a3;(void)a4;test_ul_seen=*test_ul_word_ptr;*test_ul_word_ptr^=1;return 0x55;}
+static unsigned test_ul_units_calls;static const void *test_ul_units_filter;static uint64_t test_ul_units_flag;
+static uint64_t test_ul_units_native(void *c,void *filter,uint64_t flag) {(void)c;++test_ul_units_calls;test_ul_units_filter=filter;test_ul_units_flag=flag;return 40;}
 static unsigned test_ul_map_calls;static void *test_ul_map_ship;
 static void test_ul_map_native(void *behavior,void *ship) {(void)behavior;++test_ul_map_calls;test_ul_map_ship=ship;}
 static void test_ui_lazy(void) {
@@ -126,6 +128,34 @@ static void test_ui_lazy(void) {
         ul_mode=UL_KEY;assert(ul_status(out,sizeof(out))>0 && strstr(out,"mode=key ") && strstr(out," keyed=1/2/0 unkeyed=2"));
         VirtualFree(ul_page,0,MEM_RELEASE);ul_page=saved_page;
         ul_tls_word_fn=NULL;memset(ul_keyed,0,sizeof(ul_keyed));ul_unkeyed=0;test_ul_lua=1;
+    }
+    /* units = the unit capacity (cache +0x680, dirty byte +0x684): a UI query gets the true capacity and leaves the
+     * container as it was ("drones red in the refit screen": a dirty cache of 0 was shown as the capacity). Clean
+     * cache, nothing excluded, flag 0: the cached value, no native call; dirty: native with an excluded component that
+     * is no component (X4 writes the cache only when nothing is excluded); an excluded component or the flag: native
+     * with the caller's arguments (X4 writes nothing then). A simulation call: native with its own arguments. */
+    {
+        const uint64_t lua0=ul_lua[UL_UNITS],blocked0=ul_blocked;const int mode0=ul_mode;
+        unsigned char *saved_page=ul_page;ul_page=VirtualAlloc(NULL,0x1000,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE);assert(ul_page);
+        {void *to=(void*)test_ul_units_native;unsigned char *t=ul_trampoline(UL_UNITS);t[0]=0xff;t[1]=0x25;memset(t+2,0,4);memcpy(t+6,&to,8);}
+        ul_mode=UL_BLOCK;test_ul_lua=1;test_ul_units_calls=0;
+        *(uint32_t*)(station+0x680)=0;*(uint8_t*)(station+0x684)=0;
+        assert(ul_units(station,NULL,0)==0 && test_ul_units_calls==0);                     /* clean 0: really 0 */
+        *(uint32_t*)(station+0x680)=17;
+        assert(ul_units(station,NULL,0)==17 && test_ul_units_calls==0);                    /* clean: the cache */
+        *(uint32_t*)(station+0x680)=0;*(uint8_t*)(station+0x684)=1;
+        assert(ul_units(station,NULL,0)==40 && test_ul_units_calls==1);                    /* dirty: computed */
+        assert(test_ul_units_filter==(const void*)ul_units_none && test_ul_units_flag==0);
+        assert(*(uint32_t*)(station+0x680)==0 && *(uint8_t*)(station+0x684)==1);           /* nothing written */
+        static unsigned char module[0x40];*(uint8_t*)(station+0x684)=0;
+        assert(ul_units(station,module,0)==40 && test_ul_units_calls==2 && test_ul_units_filter==module && test_ul_units_flag==0);
+        assert(ul_units(station,NULL,1)==40 && test_ul_units_calls==3 && test_ul_units_filter==NULL && (test_ul_units_flag&0xff)==1);
+        assert(ul_lua[UL_UNITS]==lua0+5 && ul_blocked==blocked0+5);
+        test_ul_lua=0;*(uint8_t*)(station+0x684)=1;                                            /* the simulation's call */
+        assert(ul_units(station,NULL,0)==40 && test_ul_units_calls==4 && test_ul_units_filter==NULL && ul_lua[UL_UNITS]==lua0+5);
+        VirtualFree(ul_page,0,MEM_RELEASE);ul_page=saved_page;
+        *(uint32_t*)(station+0x680)=17;*(uint8_t*)(station+0x684)=0;ul_mode=mode0;test_ul_lua=1;
+        ul_lua[UL_UNITS]=lua0;ul_blocked=blocked0;--ul_sim[UL_UNITS];memset(ul_callers,0,sizeof(ul_callers));
     }
     /* Code layout: stolen bytes, jmp [rip] back; entry stub at +0x20 jmp [rip] to the C entry. */
     unsigned char page[UL_STUB];const unsigned char stolen[7]={0x48,0x8b,0xc4,0x48,0x89,0x58,0x10};ul_write_code(page,UL_TRADE,stolen);

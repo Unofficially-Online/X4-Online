@@ -28,9 +28,9 @@ def state(tick, motion_root='c' * 64):
     return f"WORLD_IMPORTED_2:{tick}:541640:{'a' * 64}:{'b' * 64}:{motion_root}:{'d' * 64}"
 
 
-def write(folder, k, tick, rows, motion_root='c' * 64):
+def write(folder, k, tick, rows, motion_root='c' * 64, version=1):
     folder.mkdir(parents=True, exist_ok=True)
-    text = f'WORLD_RECORD_1 tick={tick} objects=541640 changed={len(rows)} rows={len(rows)} state={state(tick, motion_root)}\n'
+    text = f'WORLD_RECORD_{version} tick={tick} objects=541640 changed={len(rows)} rows={len(rows)} state={state(tick, motion_root)}\n'
     (folder / f'x4lan-census-{k}.txt').write_text(text + ''.join(r + '\n' for r in rows), encoding='ascii')
 
 
@@ -50,7 +50,7 @@ class DiffTests(unittest.TestCase):
             self.assertEqual([(e['tick'], e['equal'], e['exact']) for e in report], [(18000, True, False), (19800, False, True), (21600, True, False)])
             objects = {o[0]: o for o in report[1]['objects']}
             self.assertEqual(sorted(objects), ['0000000000000012', '0000000000000013', '0000000000000014'])
-            self.assertEqual(objects['0000000000000012'][1:], ('both', '02c51158', '00000000000000aa', ['motion']))
+            self.assertEqual(objects['0000000000000012'][1:], ('both', '02c51158', '00000000000000aa', ['motion'], None))
             self.assertEqual(objects['0000000000000013'][1], 'a')
             self.assertEqual(objects['0000000000000014'][4], ['type/flags/parent', 'health'])
             self.assertEqual(report[1]['roots'], ['motion'])
@@ -66,6 +66,37 @@ class DiffTests(unittest.TestCase):
             write(a, 0, 1800, [row(1, motion='5' * 16)], motion_root='e' * 64)
             write(b, 0, 1800, [row(1)])
             self.assertEqual([(e['equal'], e['exact']) for e in diff.compare(a, b)], [(False, False)])
+
+    def test_record_2_prints_both_clients_raw_hull_and_shield(self):
+        # log-1 (12 Dec): record 2 rows end with the raw hull, shield value and shield changed-time bits; desync-9's split
+        # (one hull apart after 17 exhaust ticks) shows the two numbers, not only that the health hashes differ
+        def raw(hull='409db00000000000', shield='-' * 16, changed='-' * 16):
+            return f' {hull} {shield} {changed}'
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / 'a', Path(d) / 'b'
+            write(a, 0, 1800, [row(1) + raw(), row(2) + raw('-' * 16)], version=2)
+            write(b, 0, 1800, [row(1) + raw(), row(2) + raw('-' * 16)], version=2)
+            write(a, 1, 3600, [row(1, health='5' * 16) + raw('409bf1b85b3dc9a2', '4059000000000000', '40a0000000000000')],
+                  motion_root='e' * 64, version=2)
+            write(b, 1, 3600, [row(1, health='6' * 16) + raw('409bf1b85b3dc9a3', '4059000000000000', '40a0000000000000')], version=2)
+            report = diff.compare(a, b)
+            self.assertEqual([(e['tick'], e['equal']) for e in report], [(1800, True), (3600, False)])
+            (saved, side, _, _, domains, rawpair), = report[1]['objects']
+            self.assertEqual((saved, side, domains), ('0000000000000001', 'both', ['health']))
+            self.assertEqual(rawpair, {'hull': ('409bf1b85b3dc9a2', '409bf1b85b3dc9a3')})   # only the fields that differ
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(diff.main([str(a), str(b)]), 0)
+            self.assertIn('hull: A=1788.4300355581586(409bf1b85b3dc9a2) B=1788.4300355581588(409bf1b85b3dc9a3)', out.getvalue())
+            # a record 1 and a record 2 side by side still compare (no raw values on the old side)
+            write(b, 1, 3600, [row(1, health='6' * 16)])
+            (_, _, _, _, _, rawpair), = diff.compare(a, b)[1]['objects']
+            self.assertEqual(rawpair, {'hull': ('409bf1b85b3dc9a2', '-' * 16), 'shield': ('4059000000000000', '-' * 16),
+                                       'shield_changed': ('40a0000000000000', '-' * 16)})
+            # a record 2 row without the raw fields (or a record 1 row with them) is refused
+            write(a, 2, 5400, [row(1)], version=2)
+            with self.assertRaises(ValueError):
+                diff.records(a)
 
     def test_a_damaged_record_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -89,10 +120,12 @@ class CollectTests(unittest.TestCase):
             (p / 'x4ls-c1.log').write_text('log')
             for k in range(3):
                 (p / f'x4lan-census-{k}.txt').write_text(f'record {k}')
+            (p / 'x4lan-damage-ring.txt').write_text('DAMAGE_RING_1 tick=1\n')   # the desync ring (log-1)
             out = root / 'run/client1'
             profile.collect(profile.PROFILES[0], 'x4ls-c1.log', out, root=root)
             self.assertEqual(sorted(f.name for f in out.iterdir()),
-                             ['engine-output.log', 'x4lan-census-0.txt', 'x4lan-census-1.txt', 'x4lan-census-2.txt'])
+                             ['engine-output.log', 'x4lan-census-0.txt', 'x4lan-census-1.txt', 'x4lan-census-2.txt',
+                              'x4lan-damage-ring.txt'])
 
 
 RECORD_GATE = '''

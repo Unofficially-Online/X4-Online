@@ -610,7 +610,7 @@ static int rfoot_pivot_arm(int on,int started) {
 static int rfoot_rows_arm(int started) {
     if(!rfoot_armed) return 0;
     if(started) return rfoot_rows_on;
-    if(!rfoot_ring) rfoot_ring=VirtualAlloc(NULL,sizeof(rfoot_row)*RFOOT_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!rfoot_ring) {rfoot_ring=VirtualAlloc(NULL,sizeof(rfoot_row)*RFOOT_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(rfoot_ring);}
     if(!rfoot_ring) return 0;
     rfoot_rows_on=1;return 1;
 }

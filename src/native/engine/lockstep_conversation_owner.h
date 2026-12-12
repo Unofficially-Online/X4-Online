@@ -39,8 +39,19 @@
  *            before a new owner's. The ended owner rides the join state. Status ends=on/slot/tick/dispatches.
  * The start itself is the Lua core's: slot k's replayed StartConversationFromMenu signals the galaxy inside slot k's scope
  * with the generation open, and our MD cue ConversationStartSlot (native_gate_ui_replay.xml) runs start_conversation there.
- * Not here: the dialog on the owner's screen only (every client still shows it), a conversation MD starts from a frame
- * of slot k's own cues (no owner), two conversations at once.
+ *   md       a conversation MD starts by itself (start_conversation) in a frame of slot k's own cues (k >= 2:
+ *            mpp_show_slot, what the simulation reads, the same on every client) is slot k's. X4's action does not start
+ *            it: Scripts::StartConversationAction::Execute (0xbc6fc0, vtable 0x2c0dd78 slot 3) only queues a request
+ *            (0x1179c80: the manager's list at +0x1c0..+0x1c8), and the manager's Move starts it later, outside that
+ *            frame, and posts the started event there. So the action's slot is ours: a request it queued inside slot
+ *            k's frame marks k (CVO_MD_PENDING ticks; a request queued in any other frame clears the mark), and the
+ *            next started event while nobody owns a conversation takes it for k. A started event inside slot k's own
+ *            frame takes it for k too. Found live 12 Dec (hyperion-4 / -5, Hyperion chapter 2: the approach to the ship
+ *            starts the pilot's conversation with choices): owner 0, only slot 1 might choose, player 2's choices
+ *            refused, the story stuck (the first form, frame only, md=0 live in run B2). Slot 1's own frames are
+ *            unchanged (slot 1 may answer a conversation nobody owns). Status md=N/queued (action slot absent:
+ *            md=N/-).
+ * Not here: two conversations at once.
  * Fail closed: the four vtables' type and dispatch entries are compared at the arming; a dispatch slot that is not ours
  * any more stops the probe (the status says so). */
 #define CVO_EVENTS 4u
@@ -50,6 +61,11 @@
 #define CVO_IDLE 1
 #define CVO_FINISHED 3u   /* cvo_events' finished event */
 #define CVO_ENDED 2u      /* ticks after the release in which a finished event is the ended owner's */
+#define CVO_START_VTABLE 0x2c0dd78u   /* Scripts::StartConversationAction (MD start_conversation) */
+#define CVO_START_SLOT 3u             /* its Execute(action, state, frame) */
+#define CVO_START_FN 0xbc6fc0u
+#define CVO_START_QUEUE 0x1c0u        /* the manager's start requests: begin, end */
+#define CVO_MD_PENDING 30u            /* ticks a request queued in slot k's frame waits for its started event */
 static const struct {unsigned vtable,type,dispatch;const char *name;} cvo_events[CVO_EVENTS]={
     {0x2ba7f30u,0x7c7610u,0x9c6df0u,"started"},{0x2ba7e18u,0x7c7ba0u,0x9c7040u,"next_section"},
     {0x2ba7e88u,0x5be920u,0x9c7410u,"returned"},{0x2ba7e50u,0x7c8470u,0x9c7680u,"finished"}};
@@ -66,7 +82,14 @@ static uint64_t cvo_ended_tick;
 static volatile LONG64 cvo_ended_dispatches;
 static cvo_dispatch_fn cvo_original[CVO_EVENTS];
 static int (*cvo_state)(int *,int *);   /* the manager's state and whether it holds a conversation (tests replace it) */
-static volatile LONG64 cvo_taken,cvo_busy,cvo_released,cvo_expired,cvo_dispatches,cvo_scoped,cvo_inside,cvo_unscoped,cvo_leave_failed,cvo_refused;
+typedef uint64_t (*cvo_execute_fn)(void *,void *,void *);
+static cvo_execute_fn cvo_start_original;
+static int cvo_start_installed;
+static unsigned cvo_md_pending;          /* the slot whose frame queued the last MD start request (0: none / nobody's) */
+static uint64_t cvo_md_pending_tick;
+static void *(*cvo_manager)(void);       /* the conversation manager of now (tests replace it) */
+static volatile LONG64 cvo_md_queued;
+static volatile LONG64 cvo_md_taken,cvo_taken,cvo_busy,cvo_released,cvo_expired,cvo_dispatches,cvo_scoped,cvo_inside,cvo_unscoped,cvo_leave_failed,cvo_refused;
 static const char *cvo_why="-";
 static int cvo_idle(void) {
     int state=-1,current=0;
@@ -104,6 +127,14 @@ static int cvo_may(unsigned slot) {
 }
 /* One conversation event to one listener. */
 static uint64_t cvo_dispatch(unsigned i,void *event,void *listener,void *source,double time) {
+    if(cvo_armed && i==0 && !cvo_owner && GetCurrentThreadId()==ui_thread) {   /* md: queued in (or started inside) slot k's frame */
+        unsigned s=mpp_show_slot();
+        if((s<2 || s>PILOT_SLOTS) && cvo_md_pending && stats.issued<=cvo_md_pending_tick+CVO_MD_PENDING) s=cvo_md_pending;
+        if(s>=2 && s<=PILOT_SLOTS) {
+            cvo_owner=s;cvo_owner_tick=stats.issued;cvo_owner_left_idle=0;cvo_owner_grace=CVO_GRACE;cvo_md_pending=0;
+            InterlockedIncrement64(&cvo_md_taken);
+        }
+    }
     unsigned k=cvo_armed?cvo_owner:0;int entered=0,opened=0;
     if(cvo_armed && cvo_ends_on && i==CVO_FINISHED && cvo_ended && stats.issued<=cvo_ended_tick+CVO_ENDED) {   /* the ended one */
         k=cvo_ended;InterlockedIncrement64(&cvo_ended_dispatches);
@@ -127,6 +158,27 @@ static uint64_t cvo_dispatch_1(void *e,void *l,void *s,double t) {return cvo_dis
 static uint64_t cvo_dispatch_2(void *e,void *l,void *s,double t) {return cvo_dispatch(2,e,l,s,t);}
 static uint64_t cvo_dispatch_3(void *e,void *l,void *s,double t) {return cvo_dispatch(3,e,l,s,t);}
 static const cvo_dispatch_fn cvo_wrappers[CVO_EVENTS]={cvo_dispatch_0,cvo_dispatch_1,cvo_dispatch_2,cvo_dispatch_3};
+/* MD's start_conversation: X4's action, and a request it queued marks the slot whose frame ran it (header, md). */
+static uint64_t cvo_start_execute(void *action,void *state,void *frame) {
+    void *const manager=cvo_manager?cvo_manager():NULL;
+    uintptr_t end=0;
+    if(manager) memcpy(&end,(unsigned char *)manager+CVO_START_QUEUE+8u,8);
+    const uint64_t result=cvo_start_original(action,state,frame);
+    if(cvo_armed && manager && GetCurrentThreadId()==ui_thread) {
+        uintptr_t now=0;memcpy(&now,(unsigned char *)manager+CVO_START_QUEUE+8u,8);
+        if(now!=end) {   /* a request queued */
+            const unsigned s=mpp_show_slot();
+            cvo_md_pending=s>=2 && s<=PILOT_SLOTS?s:0;cvo_md_pending_tick=stats.issued;
+            if(cvo_md_pending) InterlockedIncrement64(&cvo_md_queued);
+        }
+    }
+    return result;
+}
+static void *cvo_manager_native(void) {void *m=NULL;return read_local(X4P(UIMIS_CONVERSATION_MANAGER),&m,8)?m:NULL;}
+static void **cvo_start_slot(const unsigned char *at) {return (void**)(X4B(at,CVO_START_VTABLE)+8u*CVO_START_SLOT);}
+static int cvo_start_pins(const unsigned char *at,uintptr_t base) {
+    uintptr_t fn;memcpy(&fn,cvo_start_slot(at),8);return fn==X4B(base,CVO_START_FN);
+}
 static void **cvo_slot(const unsigned char *at,unsigned i) {return (void**)(X4B(at,cvo_events[i].vtable)+8u*CVO_DISPATCH_SLOT);}
 /* The four vtables as this module believes them: type at slot 1, dispatch at slot 2 (base: where the image's pointers
  * point, the image itself in the game). */
@@ -251,7 +303,18 @@ static int cvo_screen_intact(void) {
     return (!cvo_dialog_installed || *(void**)(X4P(CVO_DIALOG_VTABLE)+8u*CVO_DIALOG_SLOT)==(void*)cvo_dialog_start) &&
            (!cvo_menu_installed || *cvo_menu_slot_at==(void*)cvo_menu_open);
 }
-static void cvo_restore(void) {cvc_restore();cvo_screen_restore();cvo_restore_at(image);cvo_armed=0;}
+static int cvo_start_install_at(unsigned char *at) {
+    void **slot=cvo_start_slot(at);
+    cvo_start_original=(cvo_execute_fn)*slot;
+    if(!cvo_slot_swap(slot,(void*)cvo_start_original,(void*)cvo_start_execute)) return 0;
+    cvo_start_installed=1;return 1;
+}
+static void cvo_start_restore_at(unsigned char *at) {
+    if(cvo_start_installed && cvo_slot_swap(cvo_start_slot(at),(void*)cvo_start_execute,(void*)cvo_start_original)) cvo_start_installed=0;
+    cvo_md_pending=0;
+}
+static int cvo_start_intact_at(const unsigned char *at) {return !cvo_start_installed || *cvo_start_slot(at)==(void*)cvo_start_execute;}
+static void cvo_restore(void) {cvc_restore();cvo_start_restore_at(image);cvo_screen_restore();cvo_restore_at(image);cvo_armed=0;}
 static int uimis_conv_state(int *state,int *current);
 static int cvo_arm(void) {
     if(cvo_armed) return 1;
@@ -263,15 +326,17 @@ static int cvo_arm(void) {
     if(!cvo_install_at(image)) {cvo_why="install";return 0;}
     if(!cvo_screen_install()) {cvo_restore_at(image);cvo_why="screen_install";return 0;}
     cvo_state=uimis_conv_state;cvo_owner=0;cvo_owner_tick=0;cvo_owner_left_idle=0;cvo_owner_grace=CVO_GRACE;cvo_again=0;
-    cvo_taken=cvo_busy=cvo_released=cvo_expired=cvo_dispatches=cvo_scoped=cvo_inside=cvo_unscoped=cvo_leave_failed=cvo_refused=0;
+    cvo_md_taken=cvo_taken=cvo_busy=cvo_released=cvo_expired=cvo_dispatches=cvo_scoped=cvo_inside=cvo_unscoped=cvo_leave_failed=cvo_refused=0;
     cvo_dialogs_shown=cvo_dialogs_hidden=cvo_menus_shown=cvo_menus_hidden=0;
     cvc_install();   /* a menu opened on one client cancels nobody else's conversation (lockstep_conversation_cancel.h) */
+    cvo_manager=cvo_manager_native;cvo_md_pending=0;cvo_md_pending_tick=0;cvo_md_queued=0;
+    if(cvo_start_pins(image,(uintptr_t)image)) cvo_start_install_at(image);   /* absent: md by the frame alone (md=N/-) */
     cvo_why="-";cvo_armed=1;return 1;
 }
 /* 1 while the four dispatch slots are ours (asked once per tick with the frame). */
 static int cvo_check(void) {
     if(!cvo_armed) return 1;
-    if(cvo_installed && cvo_intact_at(image) && cvo_screen_intact() && cvc_intact()) return 1;
+    if(cvo_installed && cvo_intact_at(image) && cvo_screen_intact() && cvc_intact() && cvo_start_intact_at(image)) return 1;
     cvo_why="slot_changed";return 0;
 }
 /* Hot join: "v3|owner:tick:left_idle:ended:ended_tick:grace" ("v2|...": the grace CVO_GRACE; "v1|owner:tick:left_idle":
@@ -304,8 +369,9 @@ static int cvo_status(char *out,size_t cap) {
         cvo_dialog_installed,cvo_menu_installed?"menu":"menu_absent",(long long)cvo_dialogs_shown,(long long)cvo_dialogs_hidden,
         (long long)cvo_menus_shown,(long long)cvo_menus_hidden,(unsigned long long)cvo_menu_vtable_rva,
         cvc_installed,(long long)cvc_kept,(long long)cvc_refused,(long long)cvc_passed,(long long)cvc_sent,cvc_why);
-    if(n>0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n," ends=%d/%u/%llu/%lld grace=%u again=%lld",cvo_ends_on,cvo_ended,
-                                         (unsigned long long)cvo_ended_tick,(long long)cvo_ended_dispatches,cvo_owner_grace,(long long)cvo_again);
+    if(n>0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n," ends=%d/%u/%llu/%lld grace=%u again=%lld md=%lld/",cvo_ends_on,cvo_ended,
+                                         (unsigned long long)cvo_ended_tick,(long long)cvo_ended_dispatches,cvo_owner_grace,(long long)cvo_again,(long long)cvo_md_taken);
+    if(n>0 && (size_t)n<cap) n+=cvo_start_installed?snprintf(out+n,cap-(size_t)n,"%lld",(long long)cvo_md_queued):snprintf(out+n,cap-(size_t)n,"-");
     return n>0 && (size_t)n<cap?n:0;
 }
 /* gate.conversation_ends(1): after gate.conversation_owner(1), before the first tick (native_gate_conversation_ends). */

@@ -1020,6 +1020,25 @@ def recorded_changes(relay_log):
     return out, follow
 
 
+RECORDED_STAND_IN = re.compile(r'NATIVE_GATE RELAY STAND_IN slots=([\d,]+) ')
+RECORDED_DROP = re.compile(r'NATIVE_GATE DROP slot=(\d+) tick=(\d+) ')
+
+
+def recorded_slots(relay_log):
+    """(stand_in, drops) of a game's relay log, for JournalReplayBarrier: the slots its relay stood in for from tick 0 (a
+    continued game without some of its saved players: 'RELAY STAND_IN slots=..'), and every later drop (a stall, a player
+    who left, the host's kick) as (slot, proposal tick), in order."""
+    stand_in, drops = [], []
+    for line in relay_log.splitlines():
+        m = RECORDED_STAND_IN.search(line)
+        if m:
+            stand_in = sorted(int(v) for v in m.group(1).split(',') if v)
+        m = RECORDED_DROP.search(line)
+        if m and (int(m.group(1)), int(m.group(2))) not in drops:
+            drops.append((int(m.group(1)), int(m.group(2))))
+    return stand_in, drops
+
+
 class JournalReplayBarrier(AdaptiveBarrier):
     """Test only (native_gate_relay.py --adaptive --replay-journal FILE --replay-plan K:PILOT): rerun a recorded protocol 5
     session from its own start. Every permit carries the journal's proposals of its source tick for every slot (the recorded
@@ -1030,17 +1049,32 @@ class JournalReplayBarrier(AdaptiveBarrier):
     not the recorded one (the rerun left the recorded session), REPLAY_EQUAL_TO the last tick it still was, every 1800 ticks.
     Clients compare with each other as in any session (DESYNC).
     recorded (--replay-log, recorded_changes): a game whose step rate and input delay changed; each change is announced again
-    in the permit it was announced in."""
+    in the permit it was announced in.
+    stand_in (--stand-in; --replay-log's 'RELAY STAND_IN slots=..', recorded_slots): the slots the live relay stood in for
+    from tick 0 (a continued game without some of its saved players: their ships stay parked). As live: no client, dropped
+    at proposal tick 0, every permit names them in its mask, so every client notes them dropped (seated and neutral) and
+    their pilot slots are silent; without that the clients take them for played slots whose records never come (stop 155
+    stock_missing_slot at the first pilot tick) and their digests leave the journal's from the pilot delay on.
+    drops (--replay-log's 'DROP slot=.. tick=..'): the live game's later drops (a stall, a player who left, a kick), each
+    made again at its recorded proposal tick: from it the slot is in the mask and no longer awaited, and its client hears
+    NGDROP."""
 
-    def __init__(self, token, journal, plan, absent=(), recorded=(), follow=False, **kw):
+    def __init__(self, token, journal, plan, absent=(), recorded=(), follow=False, drops=(), **kw):
         # never forwarding (extension 2): the permits carry the journal's proposals, and a forwarded copy would hold the live
         # one of its sender, so a client running on it would stop (114) at the permit
         super().__init__(token, **dict(kw, forward=False))
         # absent: slots no client plays in this replay (--replay-absent): their proposals still come from the journal and
         # every permit carries them as recorded (no drop mask), but no report of theirs is awaited or compared.
         self.absent = frozenset(absent)
-        if not self.absent < set(self.slots):
+        if not self.absent < set(self.slots) or not self.absent | set(self.stand_in) < set(self.slots):
             raise ValueError('replay absent slots must be slots of the session and leave one played')
+        self.drop_plan = sorted((int(t), int(s)) for s, t in drops)
+        if any(s not in self.slots or t < 0 for t, s in self.drop_plan):
+            raise ValueError('replay drops must be (slot, tick) of the session')
+        for t, s in self.drop_plan:
+            if t == 0 and s not in self.dropped:   # dropped at the common load: from tick 0, as a stand-in
+                self.dropped[s] = 0
+        self.drop_out = []                    # NGDROP of a recorded drop, sent with the next advance
         k, pilot = plan
         if type(k) is not int or type(pilot) is not int or not 1 <= k <= self.kmax or not k+1 <= pilot <= PILOT_DELAY_MAX:
             raise ValueError('replay plan must be K:PILOT with 1 <= K <= the window maximum and K+1 <= PILOT <= 30')
@@ -1057,6 +1091,25 @@ class JournalReplayBarrier(AdaptiveBarrier):
 
     def active(self, tick=None):
         return tuple(s for s in super().active(tick) if s not in self.absent)
+
+    def complete(self, tick):
+        # A recorded drop is made before its tick is first looked at (the next tick to release), as the live relay's stall
+        # drop made it at its first unreleased tick.
+        while self.drop_plan and self.drop_plan[0][0] <= tick and tick == self.released+1:
+            at, s = self.drop_plan.pop(0)
+            if s in self.dropped:
+                continue
+            self.dropped[s] = at
+            self.notices.append(f'NATIVE_GATE DROP slot={s} tick={at} waited_ms=0 '
+                                f'remaining={",".join(map(str, self.active())) or "none"} replay=journal')
+            if s in self.peers:
+                self.drop_out.append((self.peers[s], f'NGDROP|5|{self.token}|{s}|{at}'.encode('ascii')))
+        return super().complete(tick)
+
+    def advance(self, now):
+        out = super().advance(now)
+        drops, self.drop_out = self.drop_out, []
+        return drops+out
 
     def measured(self, now):
         return self.measure_from is not None  # no round trips: the plan is the recorded one
@@ -1119,5 +1172,8 @@ class JournalReplayBarrier(AdaptiveBarrier):
     def summary(self, light=False):
         out = super().summary(light)
         out['replay'] = {'plan': list(self.replay_plan), 'first_differs': {str(s): t for s, t in self.replay_first.items()},
-                         'checked': self.replay_checked, 'missing': self.replay_missing}
+                         'checked': self.replay_checked, 'missing': self.replay_missing,
+                         **({'stand_in': list(self.stand_in)} if self.stand_in else {}),
+                         **({'dropped': {str(s): t for s, t in sorted(self.dropped.items()) if s not in self.stand_in}}
+                            if set(self.dropped) - set(self.stand_in) else {})}
         return out

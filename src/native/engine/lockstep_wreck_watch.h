@@ -216,8 +216,8 @@ static int wreck_arm(void) {
     if(wreck_armed) return 1;
     if(!motion_watch_armed || !motion_watch_count || stats.issued || GetCurrentThreadId()!=ui_thread || !wreck_pins()) return 0;
     for(unsigned k=0;k<WRECK_ENTRIES;k++) if(*(void**)(X4P(wreck_entries[k].entry))!=wreck_original(k)) return 0;
-    if(!wreck_ring) wreck_ring=VirtualAlloc(NULL,sizeof(wreck_row_t)*WRECK_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
-    if(!wreck_write_ring) wreck_write_ring=VirtualAlloc(NULL,sizeof(wreck_write_t)*WRECK_WRITE_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!wreck_ring) {wreck_ring=VirtualAlloc(NULL,sizeof(wreck_row_t)*WRECK_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(wreck_ring);}
+    if(!wreck_write_ring) {wreck_write_ring=VirtualAlloc(NULL,sizeof(wreck_write_t)*WRECK_WRITE_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(wreck_write_ring);}
     if(!wreck_ring || !wreck_write_ring) return 0;
     for(unsigned k=0;k<WRECK_ENTRIES;k++) {
         if(!wreck_swap(k,wreck_original(k),wreck_hook(k))) {wreck_restore();return 0;}

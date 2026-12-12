@@ -99,6 +99,31 @@ placed by comparing two players' logs. The idea
 comes from the authoritative-server fork's content comparison (`src/authority/content_compatibility.py` in
 Lith7ium/X4-Online-Aut-Server); the check here is our own.
 
+### The same prepared game (12 Dec, lobbyfix)
+
+Before X4 loads a joined game, the joiner compares the game it prepared (the session files and the overlay, fresh or
+kept from an earlier join of the same game) with the host's (`netjoin.JoinJob.prepared_check`, `prepfinger.py`). The
+host makes a fingerprint of what its X4 loads once per game: the release, the overlay's gate DLL, the session save, the
+overlay's config block (`ui/config.lua.append`) and the whole overlay (sorted relative paths, sizes and SHA-256s of every
+file; not the launcher's own `play-recipe.json`, `session.json` and `x4lane-manifest.json`, which carry host paths and
+which X4 does not read), and per slot whose player it is (a saved or a new player, and a new player's start). The
+joiner first checks its copy against the host's recipe (the save and gate DLL by their SHA-256s, every overlay file by
+its manifest), then against the host's fingerprint for its slot, and its log says `prepared games equal: yes` or
+`prepared games equal: no: <item>` (the first differing item).
+
+**0.26.5.6 ships this check LOG ONLY** (it had not run in a real game yet and must never stop a game): one compare, one
+line, and the game loads all the same: nothing is deleted, fetched again or refused, and a fault of the check itself is
+one line (`prepared games equal: not known ...`), never a stop. With `X4MP_PREPARED_CHECK=enforce` a difference deletes
+the prepared copy (the overlay; the session files too when the save, release or gate DLL differ), fetches and builds it
+again and compares again; still different: the page says "This PC could not prepare the same game as the host:
+<item>." and nothing is loaded. The fingerprint travels in the LAN lobby's admit answer and, for a master game in
+direct mode, in the check-in's answer (compared before the load; enforced, a difference there is a refusal). Each
+joiner sends its own back (the LAN ready message, the check-in) and the host's log, and so its problem record, says
+`player K: prepared games equal: yes` or `no: <item>`. A master game in relay mode has no host-to-joiner path before
+the load and the master passes on only the fields it knows: the joiner checks against the recipe only and says
+`the host's fingerprint did not reach this PC (relay mode): checked against the recipe only`. An older host sends no
+fingerprint: the join works as before, with the line `the host sent no fingerprint`.
+
 ## The central server (`x4ls master`)
 
 Module `src/lockstep/master/` (stdlib only; Python 3.10+; Linux and Windows), started by
@@ -126,7 +151,7 @@ JSON body or in the header `X-X4MP-Auth`.
 | `PUT /api/v1/games/{id}/files/{name}` | raw bytes; headers `X-X4MP-Auth: <secret>`, `X-X4MP-Sha256` | `{name, size, sha256}`; names and caps: `session-save.xml.gz` 512 MiB (64 MiB before 11 Dec), `session.json` 1 MiB, `play-recipe.json` 1 MiB; a game's files together at most `game_bytes_max` (4 GiB: 413 `game_full`), every game's 8 GiB (503 `server_full`) |
 | `GET /api/v1/games?release=R` | | `{games: [{game_id, name, release, compatible, players, players_max, state, mode, open_slots_free, age_s, gamestart?}]}`: public games only, newest first, at most 100 (`gamestart` only for a game registered with one) |
 | `GET /api/v1/codes/{CODE}` | | the same fields for one game (public or private), plus `lan` (candidates and ports) only when the asker's public IP is the host's |
-| `POST /api/v1/games/{id}/join` | `{release, code?, name_key?}` | `{ticket, slot, files: {name: {size, sha256}}}`; 409 `incompatible`/`full`/`started`. `name_key` (1 Dec, 32 hex): the key of the joiner's chat name; a continued game registered with `slot_keys` gives the slot of that key when it is free, else the first free one (LAUNCHER.md "Saved games") |
+| `POST /api/v1/games/{id}/join` | `{release, code?, name_key?, launcher?, beat_s?}` | `{ticket, slot, files: {name: {size, sha256}}}`; 409 `incompatible`/`full`/`started`. `name_key` (1 Dec, 32 hex): the key of the joiner's chat name; a continued game registered with `slot_keys` gives the slot of that key when it is free, else the first free one (LAUNCHER.md "Saved games"). `launcher` (12 Dec, 32 hex, kept per kit and lane): a join from a launcher whose earlier join still holds a slot (before the start, or a drop-in slot the relay never took) drops that earlier join and gives its slot again (a first attempt that died half-way never locks its player out); `beat_s` (1-60): the joiner's heartbeat period before its ready: such a joiner that sends nothing for 3 periods (at least 15 s) leaves, others after `player_idle_s` |
 | `GET /api/v1/games/{id}/files/{name}` | header `X-X4MP-Auth: <ticket>` | raw bytes (Range supported) |
 | `GET /api/v1/games/{id}/lobby?ticket=T&since=N` | | long poll (at most 25 s): `{stamp, state, players: [{slot, ready, host}], start: {load_at, relay: {host, port, token}, mode} \| null}` |
 | `POST /api/v1/games/{id}/ready` | `{ticket, ready: true, page?}` | `{}`: the player has the session files and its overlay is built; `page: true` (9 Dec): its X4 shows the Multiplayer page already (see the load second) |
@@ -1581,7 +1606,11 @@ player, or a pause inside the running session) is "Full resync" on the resync br
   answers a join `{ok: false, why: "the game is over", over: true}` WITHOUT the ended game's code (11 Dec, resync-1:
   live-27 L3a, 0.26.5.5 candidate: it named the old code, both joiners looked up a code the continued direct game no
   longer had and the host started alone), so the joiner asks again until the next lobby answers with the continued
-  game's code; the joiner's name key is kept as a knock (`hostreports.Inbox.knock`): the next round's host waits for
+  game's code. The next round's lobby closes every lingering lobby of the launcher's process first
+(`hostreports.stop_lingers`: each round is a new Flow with a new Inbox; live-27 L3b1, the published 0.26.5.5: the
+round before's lobby kept listening beside the new one on the same port, SO_REUSEADDR on Windows, and answered every
+joiner "the game is over" until it gave up). The joiner's name key is kept as a knock for the whole process
+(`hostreports.Inbox.knock`, `KNOCKS`): the next round's host waits for
   that player as for one whose launcher said it is on its way back (`nethost.start_after_due`: at most
   `rejoin.START_HOLD_MAX_S`, named in "the continued game waits for player(s) ..."). A direct master game's host tells
   the master the restart's word as well as its own relay, so the master keeps the code (below).

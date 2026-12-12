@@ -55,15 +55,59 @@ class JoinerThroughTheEndedLobby(flows.FlowCase):
 
     def setUp(self):
         super().setUp()
+        hostreports.KNOCKS.clear()
         self.host_logs = []
         self.inbox = hostreports.Inbox(self.root / 'host', log=self.host_logs.append)
         self.lobbies = []
 
     def tearDown(self):
+        hostreports.stop_lingers()
         self.inbox.stop_linger()
         for lobby_ in self.lobbies:
             lobby_.close()
+        hostreports.KNOCKS.clear()
         super().tearDown()
+
+    def test_l3b1_round_two_is_a_new_flow_and_its_lobby_gets_the_port_and_the_knocks(self):
+        """live-27 L3b1 (11 Dec, the published 0.26.5.5): the round after the restart is a NEW Flow with a NEW Inbox
+        (netlobby.run_once), as here. Its open_lobby stopped only its own Inbox's linger (none); the round before's lobby
+        kept listening beside the new one on the same port and answered every joiner 'the game is over' for good, and
+        its knocks were not in the new round's Inbox: the host started alone. (The replay above stopped the linger on
+        the same Inbox by hand: what the real round never did.)"""
+        files = self.session_files(3)
+        round1 = self.flow('host1', fakes.network(fakes.FakeMaster()), host_files=files)
+        round1.start_host_reports(self.root / 'host1' / 'local')
+        old = nethost.HostJob(round1, netplay.parse_request('HOST|0|3|G')).open_lobby(files, False)
+        old.game_id, old.code = OLD_ID, OLD_CODE
+        round1.session_started.set()
+        round1.host_lobby_over(old)                       # the round's job ended: its lobby lingers (hostreports)
+        job, request = self.joiner('b', 2)
+        rounds, tries = [], []
+
+        def next_round(seconds):
+            tries.append(1)
+            if len(tries) > 6:
+                raise AssertionError('the joiner still reaches the ended game\'s lobby')
+            if not rounds:   # the host's next round: a new Flow (netlobby.run_once), the same port
+                round2 = self.flow('host2', fakes.network(fakes.FakeMaster()), host_files=files)
+                round2.start_host_reports(self.root / 'host2' / 'local')
+                job2 = nethost.HostJob(round2, netplay.parse_request('HOST|0|3|G'))
+                new = job2.open_lobby(files, False)
+                new.game_id, new.code = NEW_ID, NEW_CODE
+                self.lobbies.append(types.SimpleNamespace(close=lambda: None))
+                poller = Lobby.__new__(Lobby)
+                poller.host, poller.stop = new, threading.Event()
+                poller.thread = threading.Thread(target=poller.run, daemon=True)
+                poller.thread.start()
+                self.lobbies.append(poller)
+                rounds.append(round2)
+        job.sleep = next_round
+        job.join_lan(netplay.join_target(request.text, fakes.normalize_code))
+        self.assertEqual(job.codes, [NEW_CODE], job.flow.logs)
+        self.assertEqual(len(tries), 1, job.flow.logs)    # one 'not open yet', then the new lobby
+        self.assertTrue(any('the last game\'s lobby closed (1)' in line for line in rounds[0].logs), rounds[0].logs)
+        self.assertEqual(rounds[0].host_inbox.knocked({rejoin.slot_key(2)}, rejoin.START_HOLD_MAX_S),
+                         {rejoin.slot_key(2)})            # the round before's knock reaches the new round's host
 
     def ended_lobby(self, kit):
         """The round before's lobby, after its game: taking records only (what nethost's on_end hands to the inbox)."""
@@ -163,8 +207,12 @@ class HostWaitsForPlayersOnTheirWay(unittest.TestCase):
     ended game's lobby (on its way back) at most rejoin.START_HOLD_MAX_S and names it; a player nobody heard from is
     left out after START_AFTER_S."""
 
+    def tearDown(self):
+        hostreports.KNOCKS.clear()
+
     def job(self, knocks):
         logs = []
+        hostreports.KNOCKS.clear()   # this process's knocks (every lobby round's Inbox shares them)
         inbox = hostreports.Inbox(None, log=logs.append)
         for key in knocks:
             inbox.knock(key)

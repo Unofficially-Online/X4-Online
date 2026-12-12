@@ -248,7 +248,7 @@ static int oc_arm(int mode) {
     if(!stats.active || !boot_mode || boot_phase || stats.issued || GetCurrentThreadId()!=ui_thread) return 0;
     for(unsigned i=0;i<OC_PICKS;i++) if(oc_pick_state(i)!=0) {oc_stage="pins";return 0;}
     if(oc_less_state()!=0 || !oc_pins()) {oc_stage="pins";return 0;}
-    if(!oc_ring) oc_ring=VirtualAlloc(NULL,sizeof(oc_row_t)*OC_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!oc_ring) {oc_ring=VirtualAlloc(NULL,sizeof(oc_row_t)*OC_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(oc_ring);}
     if(!oc_page) oc_page=oc_alloc_page();
     if(!oc_ring || !oc_page) {oc_stage="page";return 0;}
     DWORD old,ignored;if(!VirtualProtect(oc_page,0x1000,PAGE_READWRITE,&old)) {oc_stage="page";return 0;}
@@ -385,7 +385,7 @@ static int ao_arm(uint64_t tick) {
     if(ao_armed) return ao_tick==tick;
     if(tick<1 || tick>18000) {ao_stage="tick";return 0;}
     if(!stats.active || !boot_mode || boot_phase || stats.issued || GetCurrentThreadId()!=ui_thread) return 0;
-    if(!ao_ring) ao_ring=VirtualAlloc(NULL,sizeof(ao_row_t)*AO_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!ao_ring) {ao_ring=VirtualAlloc(NULL,sizeof(ao_row_t)*AO_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(ao_ring);}
     if(!ao_ring) {ao_stage="page";return 0;}
     ao_tick=tick;ao_rows=0;ao_sampled=0;ao_armed=1;ao_stage="armed";
     ao_sample(0);

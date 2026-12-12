@@ -52,7 +52,7 @@ class LoadKeysWiringTests(unittest.TestCase):
         self.assertLess(gate.index('#include "lockstep_load_steer.h"'), gate.index('#include "lockstep_load_keys.h"'))
         self.assertIn('if(lkey_installed && !lkey_check()) {finish(LKEY_STOP_REASON);', gate)
         self.assertIn('    lstr_restore();\n    lkey_restore();\n', gate)
-        self.assertIn('|| lkey_overlaps(source,bytes);', gate)
+        self.assertRegex(gate, r'\|\| lkey_overlaps\(source,bytes\)( \|\| \w+_overlaps\(source,bytes\))*;')   # in the overlap chain (later modules append theirs)
         self.assertIn('lkey_unpatch_copy(source,copy,bytes);', gate)
         self.assertIn('if(base==image) lkey_unpatch_rva(rva,copy,size);', text(ENGINE / 'lockstep_view_points.h'))
         self.assertIn('srow_done("load_keys_status",out,sizeof(out),', gate)

@@ -43,6 +43,10 @@
  * tick (stop reason 172), restored at stop. An order that cannot be established
  * (more than 64 nodes, a macro without a readable id) stops the gate in
  * 'canonical' rather than run on the native order. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #define LL_CALLS 6u
 #define LL_DETOURS 2u
 #define LL_STOP_REASON 172u /* 170 UI lazy, 171 supply wants */
@@ -415,7 +419,7 @@ static int ll_arm(int mode) {
     for(unsigned i=0;i<LL_CALLS;i++) if(ll_call_state(i)!=0) {ll_stage="pins";return 0;}
     for(unsigned j=0;j<LL_DETOURS;j++) if(ll_detour_state(j)!=0) {ll_stage="pins";return 0;}
     if(!ll_pins()) {ll_stage="pins";return 0;}
-    if(!ll_ring) ll_ring=VirtualAlloc(NULL,sizeof(ll_row_t)*LL_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!ll_ring) {ll_ring=VirtualAlloc(NULL,sizeof(ll_row_t)*LL_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(ll_ring);}
     if(!ll_page) ll_page=ll_alloc_page();
     if(!ll_ring || !ll_page) {ll_stage="page";return 0;}
     DWORD old,ignored;if(!VirtualProtect(ll_page,0x1000,PAGE_READWRITE,&old)) {ll_stage="page";return 0;}

@@ -332,7 +332,8 @@ class MilestoneProbeTests(unittest.TestCase):
         self.to(362)
         self.assertTrue(self.rows('PLAYER_SAVE saved name=My_save__3-t361 tick=361 file=mpsave/s361.xml.gz bytes=1234 sha256=' + 'ab' * 32 +
                                   ' ms=2500 slot=2 save=save_003 at=362'))
-        self.assertIn('game saved (My_save__3)', list(g.notices.values()))   # on the client of the person who asked
+        # on the client of the person who asked: kept for everyone, and where (saves-1)
+        self.assertIn('Saved for everyone: My_save__3 (Multiplayer page, Continue a game)', list(g.notices.values()))
         self.assertFalse(self.rows('ERROR'))
 
     def test_the_host_left_save_is_not_held_back_by_the_host_who_quit_on_foot(self):
@@ -371,7 +372,9 @@ class MilestoneProbeTests(unittest.TestCase):
         self.assertTrue(self.rows('HOST_LEFT_SEEN slot=2 mask=1 lowest=2'), [r for r in g.logs.values() if 'MP_MENU' in r or 'HOST' in r][:5])
         self.assertTrue(self.rows('HOST_LEFT_SAVE asked slot=2'))
 
-    def test_another_players_save_is_not_said_here_and_load_stays_off(self):
+    def test_another_players_save_is_said_here_with_who_saved_it_and_load_stays_off(self):
+        """saves-1 (11 Dec, 0.26.5.5: "when they save the game it doesn't show up"): a save another player asked for is
+        made here too and this player is told who saved it, its name and where it is kept."""
         self.player_session()
         self.lua.execute("events['X4LAN_Saves.Request'](nil,'1|quicksave|quicksave');events['X4LAN_Saves.RequestTime'](nil,10)")
         self.to(361)
@@ -379,11 +382,57 @@ class MilestoneProbeTests(unittest.TestCase):
         self.to(362)
         g = self.lua.globals()
         self.assertTrue(self.rows('PLAYER_SAVE saved name=quicksave-t361'))
-        self.assertNotIn('game saved (quicksave)', list(g.notices.values()))   # player 1 asked: its own screen, not this one
+        notices = list(g.notices.values())
+        self.assertNotIn('Saved for everyone: quicksave (Multiplayer page, Continue a game)', notices)   # player 1's own line
+        self.assertIn('Player 1 saved the game for everyone: quicksave (Multiplayer page, Continue a game)', notices)
         loads = g.native_loads   # the probe's own load of the session save at the boot
         self.lua.execute("LoadGame('save_003');LoadGame('save_003')")
         self.assertEqual(g.native_loads, loads)
-        self.assertEqual(sum('loading a saved game is off' in n for n in g.notices.values()), 1)
+        said = [n for n in g.notices.values() if 'loading a saved game is off' in n]
+        self.assertEqual(said, ['loading a saved game is off during a multiplayer game: its saves are on the Multiplayer page '
+                                '(Continue a game)'])
+
+    def test_a_third_players_typed_save_is_said_by_its_chat_name_on_every_other_client(self):
+        """Slot 3 saves from the menu with a typed name: slot 2 (this client) makes the same save under the same name and
+        names slot 3 by its chat name."""
+        self.player_session()
+        self.lua.execute("X4LAN_CHAT={name='Ana',section={names={[3]='Cleo'},name_of=function(k) return k==3 and 'Cleo' or 'Player '..k end}}")
+        self.lua.execute("events['X4LAN_Saves.Request'](nil,'3|save_002|Our_base');events['X4LAN_Saves.RequestTime'](nil,10)")
+        self.to(361)
+        self.lua.execute("save_text='done|361" + DONE + "'")
+        self.to(362)
+        g = self.lua.globals()
+        self.assertTrue(self.rows('PLAYER_SAVE saved name=Our_base-t361 tick=361 file=mpsave/s361.xml.gz'))
+        self.assertTrue(self.rows(' slot=3 save=save_002 at=362'))
+        self.assertIn('Cleo saved the game for everyone: Our_base (Multiplayer page, Continue a game)', list(g.notices.values()))
+
+    def test_a_save_asked_while_another_is_on_its_way_is_told_when_that_one_is_kept(self):
+        """Two players press Save close together: one save of the game is made (one person's save at a time); the second
+        asker is told that the save made is theirs too, not left at "saving..."."""
+        self.player_session()
+        self.to(100)
+        self.lua.execute("SaveGame('save_003','mine')")
+        self.lua.execute("events['X4LAN_Saves.Request'](nil,'1|quicksave|quicksave');events['X4LAN_Saves.RequestTime'](nil,10)")
+        self.lua.execute("events['X4LAN_Saves.Request'](nil,'2|save_003|mine');events['X4LAN_Saves.RequestTime'](nil,10.5)")
+        self.to(101)
+        self.assertTrue(self.rows('PLAYER_SAVE dropped name=mine slot=2 why=one_on_its_way'), self.rows('PLAYER_SAVE'))
+        self.to(361)
+        self.lua.execute("save_text='done|361" + DONE + "'")
+        self.to(362)
+        g = self.lua.globals()
+        self.assertIn('Player 1 saved the game for everyone: quicksave (your save is this one) (Multiplayer page, Continue a game)',
+                      list(g.notices.values()))
+
+    def test_the_games_own_saves_are_not_said_as_a_players_save(self):
+        """The split's save (and the host-left and long-game saves) have their own lines: no "saved the game" line for
+        the other players."""
+        self.player_session()
+        self.lua.execute("events['X4LAN_Saves.Request'](nil,'1|desync|desync');events['X4LAN_Saves.RequestTime'](nil,10)")
+        self.to(361)
+        self.lua.execute("save_text='done|361" + DONE + "'")
+        self.to(362)
+        self.assertTrue(self.rows('PLAYER_SAVE saved name=desync-t361'))
+        self.assertFalse([n for n in self.lua.globals().notices.values() if 'saved the game' in n])
 
     def test_without_saves_a_person_is_told(self):
         self.player_session('false')

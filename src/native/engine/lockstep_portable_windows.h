@@ -1,6 +1,10 @@
 /* Default-off, read-only semantic snapshot at the joined main FrameTick gate.
  * No extra engine patch, getter, registry enrollment, normalization or option
  * bit. Existing diagnostic hashes/wire protocol remain unchanged here. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #include "lockstep_portable_state.h"
 #define PORTABLE_SCHEMA_SHA "57edd192fe98d5daa46df95e7d84d17a76976a51776cf06fcf9e4e5e8e5dde3e"
 #define PORTABLE_CAPTURE_LIMIT 120u
@@ -137,6 +141,7 @@ static int portable_native_config(const char *manifest,size_t length,const char 
     portable_native_inverse_ids=VirtualAlloc(NULL,sizeof(*portable_native_inverse_ids)*WORLD_IDENTITY_CAPACITY,
         MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
     if(!portable_native_inverse_ids) return 0;
+    SESSION_BUFFER(portable_native_inverse_ids);   /* gate.release */
     memcpy(portable_native_ids,ids,sizeof(ids));memcpy(portable_native_contract,digest_bytes,32);
     memcpy(portable_native_manifest,manifest,203);memcpy(portable_native_contract_text,contract,64);
     portable_native_limit=last;portable_native_stage="configured";portable_native_configured=1;return 1;

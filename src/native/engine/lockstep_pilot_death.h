@@ -385,7 +385,22 @@ static void pvehk_fade_restore(void) {
  *   o != k  the menu opens on no client and nothing is cancelled (a seat change of player k never ends another
  *           player's conversation; X4's own answer when the cancel fails is not to open the menu);
  *   o == k  every client cancels it first, here (CancelConversation(manager, 0)), and client k opens the menu.
- * Pinned (the cancel's head); else as before. Status seatconv=kept/cancelled. */
+ * Pinned (the cancel's head); else as before. Status seatconv=kept/cancelled.
+ * The undock key on foot (12 Dec, a 0.26.5.6-rc1 game: the fast travel menu opened for player 2 when player 1 used it):
+ * UNDOCK (0xd3) rides the record (the dock family), so slot 1's key runs X4's 71bac0 -> 71b190 for X4's player on
+ * every client; on foot with more than one of the player faction's ships docked where it stands, 71b190 opens the
+ * "Fast Travel To" menu by name ("PlatformUndockMenu", the call at 0x71b50f). Host log of that game: slot 1 and slot 2
+ * both opened it in the same step (33317), the other player's open map closed by it. 71b190 is a site like the seating's:
+ * the menu opens on the client whose own slot runs the key (slot 1's key outside any scope: client 1) and nowhere
+ * else. Slot k's UNDOCK never reaches 71b190 (lockstep_pilot_teleport.h ptele_undock_key: never the menu). 71bac0
+ * drops 71b190's answer (case 0xd3: call, break), so a menu left out here changes nothing that the step reads. */
+#define PVEHK_MENU_UNDOCK 0x71b190u            /* UNDOCK's handler (pinned in lockstep_pilot_teleport.h) */
+#define PVEHK_MENU_UNDOCK_END 0x71b6b5u
+/* 1 when the 9.00 return address ret is a simulation site of the menu's open: the seating's and UNDOCK's on foot. */
+static int pvehk_menu_site(uintptr_t ret) {
+    return (ret>=0x70dc50u && ret<0x70e0e1u) || (ret>=0x716670u && ret<0x716d7bu) || ret==0x705292u ||
+           (ret>PVEHK_MENU_UNDOCK && ret<PVEHK_MENU_UNDOCK_END);
+}
 #define CONV_SET 0x38f0a68u            /* set while the conversation system is up */
 #define CONV_MANAGER 0x38f0a60u        /* Conv::ConversationManager*; its state at +0x1a0, 1 = idle */
 #define CONV_CANCEL 0x1179b10u         /* ConversationManager::CancelConversation(manager, force) */
@@ -418,8 +433,7 @@ static volatile LONG64 pvehk_menus_shown,pvehk_menus_kept,pvehk_menu_conv_kept,p
 static pvehk_menu_fn pvehk_menu_original;   /* tests: in place of the trampoline */
 __attribute__((noinline)) static void pvehk_menu(void *name) {
     const uintptr_t ret=X4RB(pnat_base,(uintptr_t)__builtin_return_address(0));
-    const int site=pvehk_menu_site_test>=0?pvehk_menu_site_test:
-        ((ret>=0x70dc50u && ret<0x70e0e1u) || (ret>=0x716670u && ret<0x716d7bu) || ret==0x705292u);
+    const int site=pvehk_menu_site_test>=0?pvehk_menu_site_test:pvehk_menu_site(ret);
     pvehk_menu_fn original=pvehk_menu_original?pvehk_menu_original:(pvehk_menu_fn)(void*)(pslot_page+PVEHK_MENU_TRAMPOLINE);
     if(site) {
         const unsigned running=pstk_scope_slot?pstk_scope_slot:1u,own=pstk_capture_slot?pstk_capture_slot:1u;

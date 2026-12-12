@@ -417,6 +417,14 @@ class StarterTests(Base):
         self.assertFalse(steamplay.lobby_finishing([{'launcher': 1, 'pids': []}], [], lambda pid: True))
         self.assertTrue(steamplay.lobby_finishing([{'launcher': 1, 'pids': [49]}], [], lambda pid: True))
         self.assertFalse(steamplay.lobby_finishing([{'launcher': 1, 'pids': [49]}], [], lambda pid: False))
+        # 12 Dec: a record's launcher counts only as that very process (its stamp), not a pid reused since
+        stamp = steamplay.lobby.process_stamp(os.getpid())
+        own = {'launcher': os.getpid(), 'stamps': {str(os.getpid()): stamp}}
+        self.assertTrue(steamplay.lobby_starting([own]))
+        self.assertFalse(steamplay.lobby_starting([dict(own, stamps={str(os.getpid()): dict(stamp, created=1)})]))
+        self.assertTrue(steamplay.lobby_starting([{'launcher': os.getpid()}]))       # an old record: a Python
+        with mock.patch.object(steamplay.lobby, 'process_identity', lambda pid: (5, 'openconsole.exe')):
+            self.assertFalse(steamplay.lobby_starting([{'launcher': os.getpid()}]))
 
     def test_x4_not_found_offers_choose_the_x4_folder(self):
         def missing():

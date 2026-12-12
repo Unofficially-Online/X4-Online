@@ -3,6 +3,10 @@
  * on a near page that jumps to fitw_hook, which notes the five arguments' leading bytes, calls 0x1197fe0 with them
  * (rcx, rdx, r8, r9 and the stack argument: the wrapper reads one, [rsp+0x28] at its entry) and notes them again.
  * Diagnostic, read-only, default off; armed before the first tick on the UI thread, restored at stop. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #define FITW_SITE 0xec92c0u
 #define FITW_TARGET 0x1197fe0u
 typedef uint64_t (*fitw_fn)(void *,void *,void *,void *,void *);
@@ -153,7 +157,7 @@ static int fitw_arm(uint64_t first,uint64_t last) {
     /* the wrapper's head as this build has it: push rbx; sub rsp,0x60; movups xmm2,[rdx] */
     {static const unsigned char head[10]={0x40,0x53,0x48,0x83,0xec,0x60,0x0f,0x10,0x12,0x0f};unsigned char now[10];
      if(!read_local(X4P(FITW_TARGET),now,10) || memcmp(now,head,10)) {fitw_stage="pins";return 0;}}
-    if(!fit_rows) fit_rows=VirtualAlloc(NULL,sizeof(fit_row)*FIT_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!fit_rows) {fit_rows=VirtualAlloc(NULL,sizeof(fit_row)*FIT_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(fit_rows);}
     if(!fitw_stub) fitw_stub=fitw_alloc_near();
     if(!fit_rows || !fitw_stub) {fitw_stage="memory";return 0;}
     DWORD old,ignored;

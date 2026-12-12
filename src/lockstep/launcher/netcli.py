@@ -312,7 +312,8 @@ def run_saved_games(args):
             print(f'  {savedgames.slot_line(slot)}')
         for save in row['list']:
             kind = SAVE_KIND_WORDS.get(save['kind'], save['kind'])
-            print(f"  {save['id']}  {save['date']}  {kind:9}  played {save['played']:>5}  {save['save']} ({save['names']})")
+            by = f", saved by {save['by']}" if save.get('by') else ''
+            print(f"  {save['id']}  {save['date']}  {kind:9}  played {save['played']:>5}  {save['save']} ({save['names']}{by})")
     if not rows:
         print(f'no saved games in {runs}')
     return 0

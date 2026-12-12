@@ -49,6 +49,12 @@ MEMBERS_MAX = 4000               # files in one record's zip
 UNPACKED_MAX = 2048 * MIB        # their size unpacked together (a zip bomb is refused)
 GAMES_KEPT = 8                   # the inbox knows this many games (their tokens) at once
 LINGER_S = 3600                  # after the game the host's lobby takes records this long
+LINGER_STOP_WAIT_S = 2.0         # stop_linger waits this long for the lingering lobby's thread (it polls every 0.2 s)
+# This process's state across lobby rounds (netlobby.run_once makes a new Flow and Inbox each round): the Inboxes with a
+# lingering lobby (stop_lingers), and the joiners that knocked at an ended lobby (Inbox.knock; nethost.start_after_due)
+PROCESS_LOCK = threading.Lock()
+LINGERING = set()
+KNOCKS = {}
 NONCES_MAX = 4096
 HELLO_TIMEOUT_S = 20
 BODY_TIMEOUT_S = 60              # no byte for this long: the upload is given up
@@ -163,18 +169,18 @@ class Inbox:
         self.arrived = []
         self.lingering = None
         self.linger_stop = threading.Event()
-        self.knocks = {}   # name key -> monotonic time: a joiner asked the ended game's lobby for the next game
+        self.knocks = KNOCKS   # this process's, not this Inbox's: each lobby round has its own Flow and Inbox
         self.load()
 
     # a joiner of the round after a restart at the ended game's lobby (netlan.GameHost.knocked): on its way back
     def knock(self, key, now=None):
-        with self.lock:
+        with PROCESS_LOCK:
             self.knocks[str(key)] = time.monotonic() if now is None else now
 
     def knocked(self, keys, within, now=None):
-        """The name keys of `keys` whose joiner knocked in the last `within` seconds."""
+        """The name keys of `keys` whose joiner knocked in the last `within` seconds (at any lobby of this process)."""
         now = time.monotonic() if now is None else now
-        with self.lock:
+        with PROCESS_LOCK:
             return {key for key in keys if key in self.knocks and now - self.knocks[key] <= within}
 
     # the games this PC hosted lately, kept on disk: a launcher started again (X4 restarted) still takes their records
@@ -410,8 +416,6 @@ class Inbox:
         lobby_host.reports_only = True
         lobby_host.release_players()
         stop = threading.Event()
-        with self.lock:
-            self.lingering, self.linger_stop = lobby_host, stop
 
         def run():
             deadline = time.monotonic() + seconds
@@ -428,15 +432,40 @@ class Inbox:
                 with self.lock:
                     if self.lingering is lobby_host:
                         self.lingering = None
-        threading.Thread(target=run, name='host-reports-linger', daemon=True).start()
+                with PROCESS_LOCK:
+                    LINGERING.discard(self)
+        thread = threading.Thread(target=run, name='host-reports-linger', daemon=True)
+        with self.lock:
+            self.lingering, self.linger_stop, self.linger_thread = lobby_host, stop, thread
+        with PROCESS_LOCK:
+            LINGERING.add(self)
+        thread.start()
 
     def stop_linger(self):
+        """The lingering lobby closed, its port free once this returns (its thread stopped first: no poll after it)."""
         with self.lock:
-            lobby_host, stop = self.lingering, self.linger_stop
+            lobby_host, stop, thread = self.lingering, self.linger_stop, getattr(self, 'linger_thread', None)
             self.lingering = None
         stop.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(LINGER_STOP_WAIT_S)
         if lobby_host is not None:
             lobby_host.close()
+        with PROCESS_LOCK:
+            LINGERING.discard(self)
+
+
+def stop_lingers():
+    """Every lingering lobby of this process closed (nethost.open_lobby: the next lobby takes the port). Each lobby round
+    (netlobby.run_once) has its own Flow and Inbox, so the round after a restart cannot reach the round before's Inbox:
+    resync-1, 11 Dec, live-27 L3b1: round 2 stopped only its own (none), the ended lobby kept listening beside the new
+    one on the same port (SO_REUSEADDR on Windows lets both bind) and took every joiner's connection: 'the game is over'
+    for good, the host started alone."""
+    with PROCESS_LOCK:
+        inboxes = list(LINGERING)
+    for inbox in inboxes:
+        inbox.stop_linger()
+    return len(inboxes)
 
 
 def send(sock, message):

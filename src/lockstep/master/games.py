@@ -59,6 +59,9 @@ class Player:
     state: str = ''
     step: dict | None = None # the joiner's step (parse_step), or None (a joiner of an older release says none)
     step_at: float = 0.0     # monotonic time the step last changed (what, or done/bytes moving on)
+    launcher: str = ''       # the joining launcher's own id (lobbyfix-3, 12 Dec; '' from an older one): its next join
+                             # retakes this slot (an earlier attempt that died half-way never locks it out)
+    beat_s: float = 0.0      # the heartbeat period its join announced (0: an older launcher, player_idle_s applies)
 
 
 @dataclass

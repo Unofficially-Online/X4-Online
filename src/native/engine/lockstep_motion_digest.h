@@ -388,8 +388,8 @@ static int mdg_slice_space(unsigned char *child,void *context) {
     return 1;
 }
 static int mdg_alloc(void) {
-    if(!mdg_rows) mdg_rows=VirtualAlloc(NULL,sizeof(*mdg_rows)*MDG_STEP_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
-    if(!mdg_ring) mdg_ring=VirtualAlloc(NULL,sizeof(*mdg_ring)*MDG_RING_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!mdg_rows) {mdg_rows=VirtualAlloc(NULL,sizeof(*mdg_rows)*MDG_STEP_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(mdg_rows);}
+    if(!mdg_ring) {mdg_ring=VirtualAlloc(NULL,sizeof(*mdg_ring)*MDG_RING_ROWS,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(mdg_ring);}
     return mdg_rows && mdg_ring;
 }
 /* The step's part: "MOTION_1:<hash>:<near rows>:<slice rows>". 0 on a failure (the stage says where). */

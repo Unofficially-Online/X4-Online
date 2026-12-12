@@ -1564,10 +1564,12 @@ def main():
                           help='test only: serve every slot from this recorded input journal (native-inputs.jsonl of a protocol 5 '
                                'session, run again from its start; X4 needs X4LAN_REPLAY_INPUTS=1) and compare the digests with it')
     adaptive.add_argument('--replay-absent', default='', metavar='K[,K...]',
-                          help='with --replay-journal: slots no client plays (served from the journal, never awaited)')
+                          help='with --replay-journal: slots no client plays (served from the journal, never awaited); a slot the '
+                               'recorded game stood in for is --stand-in instead (the drop mask from tick 0, as live)')
     adaptive.add_argument('--replay-log', type=Path, metavar='FILE',
                           help="with --replay-journal: the recorded game's relay.log, for its step rates and input delays (a game at "
-                               'the automatic step rate)')
+                               'the automatic step rate), its stand-ins (checked against --stand-in) and its later drops (made '
+                               'again at their recorded ticks)')
     adaptive.add_argument('--replay-plan', default='', metavar='K:PILOT',
                           help="with --replay-journal: the recorded plan (the relay log's PLAN k and pilot_delay)")
     adaptive.add_argument('--adaptive-forward-window', type=int, default=16, metavar='W',
@@ -1612,7 +1614,8 @@ def main():
                         'plays them (x4ls play --solo, a continued game without some of its saved players): every client sees '
                         'them dropped at proposal tick 0, seated and neutral (DropBarrier; AdaptiveBarrier). Slot 1 may be one; at '
                         'least one slot stays played. Not with --join, --peer-window, --live-inputs or --wire-crypto; '
-                        '--stall-drop-ms may be 0 (never drop a played slot)')
+                        '--stall-drop-ms may be 0 (never drop a played slot). With --replay-journal: the recorded game\'s '
+                        'stand-ins (its relay.log RELAY STAND_IN line; --replay-log checks them), stood in again as live')
     p.add_argument('--status-file', type=Path, help='observe mode: small live JSON status (desync flag, first/last mismatch), '
                    'rewritten atomically on every notice and at most once a second otherwise')
     p.add_argument('--rendezvous-port', type=int, default=0, metavar='P',
@@ -1735,9 +1738,11 @@ def main():
         if not stand_in or len(set(stand_in)) != len(stand_in) or not all(1 <= k <= args.clients for k in stand_in) \
                 or len(stand_in) >= args.clients:
             p.error('--stand-in: slots 1..--clients, each once, at least one slot played')
-        if not args.lookahead or args.join or args.peer_window is not None or args.live_inputs or args.wire_crypto or args.replay_journal:
-            p.error('--stand-in needs --lookahead K (protocol 4) or --adaptive, and no --join, --peer-window, --live-inputs, '
-                    '--wire-crypto or --replay-journal')
+        if not args.lookahead or args.join or args.peer_window is not None or args.live_inputs or args.wire_crypto:
+            p.error('--stand-in needs --lookahead K (protocol 4) or --adaptive, and no --join, --peer-window, --live-inputs '
+                    'or --wire-crypto')
+        # With --replay-journal: the recorded game's stand-ins (a continued game without some of its saved players), stood in
+        # again from tick 0 with the same drop mask, as the live relay did (JournalReplayBarrier; checked against --replay-log).
     if not 1 <= args.host_slot <= args.clients or (args.host_slot != 1 and not args.adaptive):
         p.error('--host-slot K: a slot 1..--clients, other than 1 only with --adaptive')
     if args.host_slot != 1 and args.host_slot in stand_in:   # (slot 1 is the default: x4ls play --solo K stands in for it)
@@ -1766,12 +1771,27 @@ def main():
                 k, pilot = (int(v) for v in args.replay_plan.split(':'))
             except ValueError:
                 p.error('--replay-journal needs --replay-plan K:PILOT')
-            replay = {'journal': load_journal(args.replay_journal), 'plan': (k, pilot),
-                      'absent': [int(v) for v in args.replay_absent.split(',') if v.strip()]}
+            try:
+                absent = [int(v) for v in args.replay_absent.split(',') if v.strip()]
+            except ValueError:
+                p.error('--replay-absent takes slot numbers K[,K...]')
+            if set(absent) & set(stand_in):
+                # a stood-in slot is the live game's stand-in (drop mask from tick 0), not a played slot served from the journal
+                print(f'NATIVE_GATE RELAY REPLAY absent_is_stand_in={",".join(map(str, sorted(set(absent) & set(stand_in))))}', flush=True)
+                absent = [s for s in absent if s not in stand_in]
+            replay = {'journal': load_journal(args.replay_journal), 'plan': (k, pilot), 'absent': absent}
             if args.replay_log:
-                from native_gate_adaptive import recorded_changes
-                replay['recorded'], replay['follow'] = recorded_changes(args.replay_log.read_text(encoding='utf-8', errors='replace'))
-            print(f'NATIVE_GATE RELAY REPLAY journal={args.replay_journal.name} ticks={len(replay["journal"])} plan={k}:{pilot}', flush=True)
+                from native_gate_adaptive import recorded_changes, recorded_slots
+                text = args.replay_log.read_text(encoding='utf-8', errors='replace')
+                replay['recorded'], replay['follow'] = recorded_changes(text)
+                recorded_stand_in, replay['drops'] = recorded_slots(text)
+                # Nothing guessed: the stand-ins are the recorded game's, or the replay is not that game.
+                if recorded_stand_in != sorted(stand_in):
+                    p.error(f'--replay-log: the recorded game stood in for slot(s) {",".join(map(str, recorded_stand_in)) or "none"}; '
+                            f'give the same --stand-in (now {",".join(map(str, sorted(stand_in))) or "none"})')
+            print(f'NATIVE_GATE RELAY REPLAY journal={args.replay_journal.name} ticks={len(replay["journal"])} plan={k}:{pilot}'
+                  + (f' stand_in={",".join(map(str, sorted(stand_in)))}' if stand_in else '')
+                  + (f' drops={",".join(f"{s}@{t}" for s, t in replay.get("drops", ()))}' if replay.get('drops') else ''), flush=True)
             if args.adaptive_forward:   # the permits carry the journal's proposals, never the live ones a forwarded copy holds
                 print('NATIVE_GATE RELAY REPLAY forward=off (a replay serves the journal: no forwarded copies)', flush=True)
         elif args.replay_plan:

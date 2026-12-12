@@ -1,6 +1,7 @@
 """netlobby's resync in place (0.26.5.2): the lobby's X4 kept for the next round, the gate DLL copies, the session's
 in-place lines, the start-menu step and every fallback to the restart of before. X4 is a fake here; the profile folder is
 a temporary one (never a real profile)."""
+import os
 import sys
 import tempfile
 import threading
@@ -14,7 +15,8 @@ sys.path.insert(0, str(ROOT / 'src'))
 from lockstep.launcher import netkit, netlobby  # noqa: E402
 
 
-# 0.26.5.4: the change in place is off unless X4MP_INPLACE=1; these tests are of the path with the switch on.
+# On by default again (0.26.5.6; 0.26.5.4 / 0.26.5.5: off); these tests are of the path with the switch on, whatever the
+# environment of the test run says.
 _SWITCH = mock.patch.dict('os.environ', {'X4MP_INPLACE': '1'})
 
 
@@ -26,22 +28,59 @@ def tearDownModule():
     _SWITCH.stop()
 
 
-class DefaultOff(unittest.TestCase):
-    def test_without_the_switch_a_resync_restarts_x4(self):
-        self.assertFalse(netlobby.inplace_on({}))
-        self.assertFalse(netlobby.inplace_on({'X4MP_INPLACE': '0'}))
-        self.assertTrue(netlobby.inplace_on({'X4MP_INPLACE': '1'}))
-        for env in ({}, {'X4MP_INPLACE': '0'}, {'X4MP_INPLACE': 'yes'}):   # off: none of the in-place config lines
-            self.assertEqual(netlobby.inplace_lines(3, env), '')
-            self.assertEqual(netlobby.inplace_lines(0, env), '')
-        self.assertIn('native_gate_again_evict = true', netlobby.inplace_lines(0, {'X4MP_INPLACE': '1'}))
+class DefaultOn(unittest.TestCase):
+    def test_on_unless_the_switch_says_0(self):
+        for env in ({}, {'X4MP_INPLACE': '1'}, {'X4MP_INPLACE': 'yes'}, {'X4MP_INPLACE': ''}):
+            self.assertTrue(netlobby.inplace_on(env), env)
+        for env in ({'X4MP_INPLACE': '0'}, {'X4MP_INPLACE': ' 0 '}):
+            self.assertFalse(netlobby.inplace_on(env))
+
+    def test_every_pc_names_the_same_switches_whatever_its_own_switch(self):
+        for env in ({}, {'X4MP_INPLACE': '0'}):
+            with mock.patch.dict('os.environ', env, clear=True):
+                text = netlobby.inplace_lines(3)
+                for line in ('native_gate_again = 8', 'native_gate_again_evict = true',
+                             'native_gate_again_release_players = true', 'native_gate_inplace_left = 3'):
+                    self.assertIn('X4LAN_CONFIG.' + line, text)
+                self.assertEqual(netlobby.inplace_lines(0).replace('\n', ' ').count('X4LAN_CONFIG.'), 3)
+
+    def test_the_default_keeps_x4_for_the_next_round(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict('os.environ', {}, clear=True), \
+                mock.patch.object(netkit, 'available_memory', return_value=16 << 30), \
+                mock.patch.object(netkit, 'memory_status', return_value=None):
+            game = Game(root)
+            with mock.patch.object(netlobby.profile, 'profile_dir', lambda pid: game.profile):
+                self.assertEqual(netlobby.inplace_prepare(game, mock.Mock(arm_at=1800000000), False, print), 8)
+                self.assertEqual(len(list((game.target / 'native').glob('x4lan_gate_64_*.dll'))), 8)
+                self.assertIsNone(netlobby.inplace_refusal(game))
+                flow = mock.Mock()
+                flow.state.text.return_value = 'return {}\n'
+
+                def menu():   # the probe leaves for X4's start menu when it sees the menu word
+                    for _ in range(250):
+                        if (game.profile / netlobby.MENU_NOW_FILE).exists():
+                            with open(game.log_path, 'a', encoding='utf-8') as f:
+                                f.write('AGAIN menu_now\nEntering startmenu\n')
+                            break
+                        time.sleep(0.02)
+                thread = threading.Thread(target=menu)
+                thread.start()
+                result = {'outcome': 'restart after a desync', 'rejoin': {'role': 'join', 'where': {'code': 'ABCD'}},
+                          'rejoin_info': {'mode': 'master', 'code': 'ABCD'}}
+                with mock.patch.object(netlobby.rejoin, 'next_round', return_value='JOINCODE|ABCD'), \
+                        mock.patch.object(netlobby, 'INPLACE_MENU_WAIT_S', 5):
+                    self.assertTrue(netlobby.hand_over(Options(), flow, game, result, print))
+                thread.join()
+                self.assertIs(netlobby.HANDED[0], game)
+                netlobby.HANDED[0] = None
 
     def test_off_makes_no_copies_and_hands_nothing_over(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict('os.environ', {}, clear=True):
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict('os.environ', {'X4MP_INPLACE': '0'}, clear=True):
             game = Game(root)
             with mock.patch.object(netlobby.profile, 'profile_dir', lambda pid: game.profile):
                 self.assertEqual(netlobby.inplace_prepare(game, mock.Mock(arm_at=1800000000), False, print), 0)
             self.assertEqual(list((game.target / 'native').glob('x4lan_gate_64_*.dll')), [])
+            self.assertNotIn('inplace_left', netlobby.inplace_lines(0))   # left 0: no 'X4 stays open' words
             flow = mock.Mock()
             with mock.patch.object(netlobby.rejoin, 'next_round', return_value='JOINCODE|ABCD'), \
                     mock.patch.object(netlobby, 'to_start_menu') as menu:
@@ -105,6 +144,9 @@ class InPlace(unittest.TestCase):
         memory = mock.patch.object(netkit, 'available_memory', return_value=16 << 30)
         memory.start()
         self.addCleanup(memory.stop)
+        status = mock.patch.object(netkit, 'memory_status', return_value=None)   # the safety net: its own tests
+        status.start()
+        self.addCleanup(status.stop)
         netlobby.HANDED[0] = None
 
     def log(self, text):
@@ -301,6 +343,74 @@ class InPlace(unittest.TestCase):
         self.assertIsNone(netlobby.request_start(self.game))
 
 
+class MemorySafetyNet(unittest.TestCase):
+    """norestart-14: a load in place that would likely not fit restarts this PC's X4 for the round instead."""
+    GIB = 1 << 30
+
+    def status(self, total=16, commit_left=10):
+        return {'total': total * self.GIB, 'available': 6 * self.GIB, 'commit_limit': (total + 8) * self.GIB,
+                'commit_available': int(commit_left * self.GIB)}
+
+    def test_room_left_keeps_x4(self):
+        self.assertIsNone(netlobby.inplace_memory_refusal(1, self.status(), {'private': 9 * self.GIB, 'ws': 5 * self.GIB}))
+        self.assertIsNone(netlobby.inplace_memory_refusal(1, self.status(total=32), {'private': 14 * self.GIB}))
+
+    def test_too_little_commit_left(self):
+        why = netlobby.inplace_memory_refusal(1, self.status(commit_left=2.5), {'private': 4 * self.GIB})
+        self.assertTrue(why.startswith('memory: 2.5 GB of commit left'), why)
+        self.assertTrue(netlobby.memory_refusal(why))
+        self.assertIsNone(netlobby.inplace_memory_refusal(1, self.status(commit_left=2.8), {'private': 4 * self.GIB}))
+
+    def test_x4_would_outgrow_the_ram(self):
+        # 16 GB PC: the measured rc4 X4 (11.6 GB in round 1, +1.6 GB per load) is kept once, then restarted
+        self.assertIsNone(netlobby.inplace_memory_refusal(1, self.status(), {'private': int(11.6 * self.GIB)}))
+        why = netlobby.inplace_memory_refusal(1, self.status(), {'private': int(13.2 * self.GIB)})
+        self.assertIn('X4 holds 13.2 GB, 14.9 GB after another load in place (this PC has 16.0 GB of RAM)', why)
+        self.assertTrue(netlobby.memory_refusal(why))
+
+    def test_unknown_figures_try_the_load(self):
+        with mock.patch.object(netkit, 'memory_status', return_value=None), \
+                mock.patch.object(netkit, 'process_memory', return_value=None):
+            self.assertIsNone(netlobby.inplace_memory_refusal(1))
+        self.assertIsNone(netlobby.inplace_memory_refusal(1, self.status(), {}))
+
+    def test_real_figures_read_on_windows(self):
+        if sys.platform != 'win32':
+            self.skipTest('Windows figures')
+        status = netkit.memory_status()
+        self.assertGreater(status['total'], 0)
+        self.assertGreater(status['commit_limit'], status['commit_available'])
+        own = netkit.process_memory(os.getpid())
+        self.assertGreater(own['private'], 1 << 20)
+        self.assertGreater(own['ws'], 1 << 20)
+        self.assertIsNone(netkit.process_memory(0))
+
+    def test_the_refusal_restarts_this_pc_only_with_one_plain_line(self):
+        with tempfile.TemporaryDirectory() as root:
+            game = Game(root)
+            netlobby.make_copies(game.target, print)
+            game.played = 2
+            lines = []
+            flow = mock.Mock()
+            flow.state.text.return_value = 'return {}\n'
+            result = {'outcome': 'restart after a desync', 'rejoin': {'role': 'join', 'where': {'code': 'ABCD'}},
+                      'rejoin_info': {'mode': 'master', 'code': 'ABCD'}}
+            netlobby.HANDED[0] = None
+            with mock.patch.object(netlobby.profile, 'profile_dir', lambda pid: game.profile), \
+                    mock.patch.object(netkit, 'available_memory', return_value=6 << 30), \
+                    mock.patch.object(netkit, 'memory_status', return_value=self.status()), \
+                    mock.patch.object(netkit, 'process_memory', return_value={'private': 14 * self.GIB, 'ws': 9 * self.GIB}), \
+                    mock.patch.object(netlobby.rejoin, 'next_round', return_value='JOINCODE|ABCD'), \
+                    mock.patch.object(netlobby.time, 'sleep'):
+                self.assertTrue(netlobby.memory_refusal(netlobby.inplace_refusal(game)))
+                self.assertFalse(netlobby.hand_over(Options(), flow, game, result, lines.append))
+            self.assertIsNone(netlobby.HANDED[0])
+            self.assertTrue(any(netkit.RESTART_MARK in line and 'memory: X4 holds 14.0 GB' in line for line in lines))
+            text = flow.state.stick.call_args.kwargs['resync']['text']
+            self.assertTrue(text.startswith(netlobby.MEMORY_RESTART_TEXT), text)
+            self.assertNotIn('memory:', text)
+
+
 class TakeFallsBack(unittest.TestCase):
     """Any failure inside a take is the restart of before, said (never an exception out of take into the join's job)."""
 
@@ -313,6 +423,7 @@ class TakeFallsBack(unittest.TestCase):
                          install_in_place=install)
         game.refusal.return_value = None
         game.leave_out.return_value = ()
+        game.take_refusal = lambda form: netlobby.LobbyGame.take_refusal(game, form)
         return game, lines
 
     def test_any_error_in_the_take_falls_back(self):

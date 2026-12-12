@@ -845,8 +845,9 @@ class Watch:
         if self.role == 'join':
             if self.ended and self.phase == 'play':
                 self.phase, self.since = 'ending', now
-                self.log('rejoin: the session ended for the restart after the desync: X4 closes, then this PC joins the '
-                         'continued game by itself')
+                self.log('rejoin: the session ended for the restart after the desync: '
+                         + ('X4 stays open: this PC joins the continued game by itself' if self.inplace else
+                            'X4 closes, then this PC joins the continued game by itself'))
                 self.show('restarting', self.text('ending'), True)
             if self.phase == 'ending':
                 pending = bool(keeper is not None and (keeper.milestone_pending or keeper.zipping()))

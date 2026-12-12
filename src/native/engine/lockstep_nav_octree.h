@@ -1350,7 +1350,7 @@ static int noct_arm(int mode,unsigned delay,int snapshot) {
     if(noct_snapshot && *(void**)(X4P(NOCT_SLOT1_ENTRY))!=(void*)(X4P(NOCT_SLOT1))) {noct_mode=prior;noct_snapshot=prior_snapshot;noct_stage="slot1";return 0;}
     if(!noct_pins_ok()) {noct_mode=prior;noct_snapshot=prior_snapshot;noct_stage="pins";return 0;}
     noct_mode=prior;noct_snapshot=prior_snapshot;
-    if(snapshot && !noct_snap_scratch) noct_snap_scratch=VirtualAlloc(NULL,(size_t)NOCT_SNAP_PARTS*NOCT_SNAP_ENTRY,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(snapshot && !noct_snap_scratch) {noct_snap_scratch=VirtualAlloc(NULL,(size_t)NOCT_SNAP_PARTS*NOCT_SNAP_ENTRY,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(noct_snap_scratch);}
     if(snapshot && !noct_snap_event) noct_snap_event=CreateEventW(NULL,TRUE,FALSE,NULL);
     if(snapshot && (!noct_snap_scratch || !noct_snap_event)) {noct_stage="snapshot_memory";return 0;}
     unsigned char *cache=NULL;if(!read_local(X4P(NOCT_CACHE),&cache,8) || !cache || noct_pending(cache)<0) {noct_stage="cache";return 0;}

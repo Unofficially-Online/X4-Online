@@ -2,6 +2,10 @@
  * not claim coverage of new objects, arbitrary controllers, AI, cargo or MD.
  * Each object/domain has SHA-256, and sorted object hashes form domain roots.
  * Unsupported fields are reported explicitly, never hashed as raw pointers. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #include <stdlib.h>
 #include "lockstep_world_nav.h"
 /* Optional created identities (lockstep_world_created.h, default off): their
@@ -23,6 +27,11 @@ typedef struct {
     unsigned char hash[WORLD_HASH_DOMAINS][32];
     unsigned char timing[WORLD_TIMING_BYTES],timing_length;
     unsigned char nav_raw[WORLD_NAV_RAW_BYTES],nav_raw_length;
+    /* The raw health values the health hash of this capture took (log-1, 12 Dec; observe only, never hashed again): the hull
+     * double's bits and the shield text's value and changed-time words (canonical when the shield canonical form is on).
+     * raw: 0 none (no Destructible), 1 hull only (no shield group), 3 hull and shield. The census record prints them. */
+    uint64_t raw_hull,raw_shield,raw_shield_changed;
+    unsigned char raw;
 } world_hash_item;
 typedef struct {unsigned char data[1024];unsigned length;} world_hash_data;
 #define WORLD_HASH_WATCH_MAX 64u
@@ -273,9 +282,25 @@ static uint64_t world_hash_dead_zones;
 /* Only a zone made at runtime (a created key, bit 63): X4 makes and drops temp zones as ships travel; a saved zone without a
  * parent is the census fixtures' top level, not a dead one. */
 static int world_dead_zone(unsigned type,const void *parent,uint64_t saved) {return type==WORLD_DEAD_ZONE_TYPE && !parent && (saved>>63);}
+/* The raw health of the bytes just hashed (the health domain: the hull double, then the shield text: 'none' or 16 hex digits of
+ * the value, 16 of the changed time, ...). Reads the hash's own input, nothing of the world. */
+static int world_raw_hex(const unsigned char *text,uint64_t *out) {
+    uint64_t v=0;
+    for(unsigned i=0;i<16u;i++) {
+        const unsigned c=text[i];
+        if(c>='0' && c<='9') v=v<<4|(c-'0');else if(c>='a' && c<='f') v=v<<4|(c-'a'+10u);else return 0;
+    }
+    *out=v;return 1;
+}
+static void world_raw_health(world_hash_item *item,const world_hash_data *health) {
+    if(health->length<8) return;
+    memcpy(&item->raw_hull,health->data,8);item->raw=1;
+    if(health->length>=40 && world_raw_hex(health->data+8,&item->raw_shield) && world_raw_hex(health->data+24,&item->raw_shield_changed)) item->raw=3;
+}
 static int world_hash_record(world_hash_item *item,world_hash_data data[WORLD_HASH_DOMAINS],unsigned char *object) {
     world_hash_stage="topology";
     item->type=item->flags=item->ctl=0;item->parent=0;item->nav_raw_length=0;
+    item->raw=0;item->raw_hull=item->raw_shield=item->raw_shield_changed=0;
     if(object) {
         uintptr_t vt=0;unsigned char *up=NULL;
         if(world_hash_reader(object,&vt,8) && vt>=(uintptr_t)image && vt<(uintptr_t)(X4P(0x6fa9000)) &&
@@ -299,6 +324,7 @@ static int world_hash_record(world_hash_item *item,world_hash_data data[WORLD_HA
             char shield[192];item->flags|=2;
             if(!world_hash_read(&data[1],object+0x280,8) || !shield_state_at(object,shield,shield_canonical?&shield_canonical_now:NULL) ||
                !world_hash_add(&data[1],shield,(unsigned)strlen(shield))) return 0;
+            world_raw_health(item,&data[1]);
         }
         if(classes&2) {
             unsigned char *controller;item->flags|=4;
@@ -336,6 +362,7 @@ static int world_hash_init(void) {
     world_hash_gone_added=world_hash_gone_dupes=0;
     world_hash_items=VirtualAlloc(NULL,sizeof(*world_hash_items)*count,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
     if(!world_hash_items) return 0;
+    SESSION_BUFFER(world_hash_items);SESSION_BUFFER(world_hash_changed);SESSION_BUFFER(world_hash_created);   /* gate.release */
     for(unsigned i=0;i<WORLD_IDENTITY_CAPACITY;i++) if(world_identities[i].runtime) {
         if(world_hash_count==count) return 0;
         world_hash_items[world_hash_count++]=(world_hash_item){.runtime=world_identities[i].runtime,.saved=world_identities[i].saved};
@@ -431,6 +458,7 @@ static void world_nav_build_open(unsigned total) {
         world_nav_build_capacity=total+WORLD_HASH_CREATED_MAX;
         world_nav_build=VirtualAlloc(NULL,sizeof(*world_nav_build)*world_nav_build_capacity,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
         if(!world_nav_build) {world_nav_build_capacity=0;return;}
+        SESSION_BUFFER(world_nav_build);SESSION_BUFFER(world_nav_index);   /* gate.release */
     }
     world_nav_build_ok=world_nav_build!=NULL;
 }
@@ -686,15 +714,17 @@ static int world_spread_status(char *out,size_t capacity) {
  * client writes, after each published capture but the first, the rows of the objects whose hashes changed since the capture
  * before (world_hash_changed; about 17,000 of 541,000 in that game) into one of N files beside its log,
  * <profile>/x4lan-census-<k>.txt with k = the capture's number mod N (the last N captures are kept): the header
- * "WORLD_RECORD_1 tick=T objects=O changed=C rows=R state=S", then one fixed-width row per object: saved key, type (vtable
+ * "WORLD_RECORD_2 tick=T objects=O changed=C rows=R state=S", then one fixed-width row per object: saved key, type (vtable
  * RVA), flags, parent key and the first 8 bytes of each domain hash (topology, health, motion, timing), as the world pages
- * print them. x4ls collects the files with the log; tools/dev/census_record_diff.py names, at the first capture two clients
+ * print them, then (record 2, log-1 12 Dec: desync-9's hull split showed only as a hash) the raw health the health hash took:
+ * the hull double's bits, the shield value's bits and its changed time's bits ('-' x16 where the object has none).
+ * Record 1 (before 12 Dec) is the same without those three fields (120 bytes a row); the readers take both. x4ls collects the files with the log; tools/dev/census_record_diff.py names, at the first capture two clients
  * disagree on, every object that differs and in which domains (one that changed on one client only differs as well: the
  * capture before agreed). Read-only: written from the hashes the capture holds, nothing of the world is read again, no draw;
  * about 2 MB once per stride (one write per 1800 ticks), made and written on a writer thread (world_record_write below). A failure
  * is counted and logged, never a stop. */
 #define WORLD_RECORD_KEEP_MAX 16u
-#define WORLD_RECORD_ROW 120u          /* 16+1+8+1+8+1+16+4*(1+16)+1 */
+#define WORLD_RECORD_ROW 171u          /* 16+1+8+1+8+1+16+4*(1+16)+3*(1+16)+1 */
 #define WORLD_RECORD_ROWS_MAX 131072u  /* a capture with more changed objects (tick 1: all of them) keeps the first rows */
 static WCHAR world_record_prefix[MAX_PATH];
 static unsigned world_record_keep,world_record_prefix_length;
@@ -720,12 +750,18 @@ static void world_record_row(const world_hash_item *item,char *out) {
         *p++=' ';
         for(unsigned j=0;j<8u;j++) {*p++=h[item->hash[d][j]>>4];*p++=h[item->hash[d][j]&15u];}
     }
+    const uint64_t raw[3]={item->raw_hull,item->raw_shield,item->raw_shield_changed};
+    for(unsigned k=0;k<3u;k++) {
+        *p++=' ';
+        if(item->raw&(k?2u:1u)) world_record_hex(p,raw[k],16);else memset(p,'-',16);
+        p+=16;
+    }
     *p='\n';
 }
 /* The record of the last published capture into buffer: its length, 0 when it does not fit (rows: the rows written). */
 static __attribute__((unused)) size_t world_record_text(char *buffer,size_t capacity,unsigned *rows) {   /* the record as one text (tests; the writer makes the same bytes) */
     const unsigned total=world_hash_count+world_hash_created_count,n=world_hash_changes<WORLD_RECORD_ROWS_MAX?world_hash_changes:WORLD_RECORD_ROWS_MAX;
-    int head=snprintf(buffer,capacity,"WORLD_RECORD_1 tick=%llu objects=%u changed=%u rows=%u state=%s\n",(unsigned long long)world_hash_tick,
+    int head=snprintf(buffer,capacity,"WORLD_RECORD_2 tick=%llu objects=%u changed=%u rows=%u state=%s\n",(unsigned long long)world_hash_tick,
         total,world_hash_changes,n,world_hash_state);
     if(head<=0 || (size_t)head+(size_t)n*WORLD_RECORD_ROW>capacity) return 0;
     for(unsigned i=0;i<n;i++) world_record_row(world_hash_item_at(world_hash_changed[i]),buffer+head+(size_t)i*WORLD_RECORD_ROW);
@@ -797,7 +833,7 @@ static int world_record_write(uint64_t tick) {
     const size_t capacity=1024+(size_t)n*WORLD_RECORD_ROW;
     world_record_job_t *j=&world_record_job;
     char *buffer=malloc(capacity);
-    const int head=buffer?snprintf(buffer,1024,"WORLD_RECORD_1 tick=%llu objects=%u changed=%u rows=%u state=%s\n",(unsigned long long)world_hash_tick,
+    const int head=buffer?snprintf(buffer,1024,"WORLD_RECORD_2 tick=%llu objects=%u changed=%u rows=%u state=%s\n",(unsigned long long)world_hash_tick,
         total,world_hash_changes,n,world_hash_state):0;
     if(!buffer || head<=0 || head>=1024) {free(buffer);world_record_stage="memory";++world_record_failures;return 0;}
     const unsigned slot=(unsigned)((world_hash_scans-2)%world_record_keep);unsigned at=world_record_prefix_length;
@@ -819,6 +855,18 @@ static int world_record_write(uint64_t tick) {
     world_record_last_us=frequency.QuadPart?(uint64_t)((stop.QuadPart-start.QuadPart)*1000000/frequency.QuadPart):0;
     if(world_record_last_us>world_record_max_us) world_record_max_us=world_record_last_us;
     return world_record_thread || world_record_stage[0]=='w';
+}
+/* The first capture whole (a continue of 11 Dec, 0.26.5.5, split at step 1: the host's load made one component more and no
+ * record named it): when a session's first split is at an early step the probe asks for the census of tick 1 (the capture the
+ * step-1 digest holds, still the published one while it is the first) whole, into <prefix>f.txt as a join's T+1 record, on
+ * every PC that heard of the split, so census_record_diff of two such files names the object one load made and the other
+ * did not. Only while the published capture is the first (scans 1, none open); about 64 MB once, on the writer thread. */
+static __attribute__((unused)) int world_record_first_whole(void) {
+    if(world_hash_scans!=1 || world_capture_is_open) {world_record_stage="not_first";return 0;}
+    InterlockedExchange(&world_record_full_next,1);
+    const int ok=world_record_write(world_hash_tick);
+    if(!ok) InterlockedExchange(&world_record_full_next,0);
+    return ok;
 }
 static int world_record_status(char *out,size_t capacity) {
     world_record_settle(0);

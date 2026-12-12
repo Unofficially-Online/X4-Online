@@ -119,7 +119,7 @@ static int spr_arm(void) {
     if(!world_identity_installed) {spr_stage="needs";return 0;}
     for(unsigned i=0;i<SPR_SITES;i++) if(spr_state(i)!=0) {spr_stage="pins";return 0;}
     if(!spr_pins()) {spr_stage="pins";return 0;}
-    if(!spr_ring) spr_ring=VirtualAlloc(NULL,sizeof(spr_row_t)*SPR_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!spr_ring) {spr_ring=VirtualAlloc(NULL,sizeof(spr_row_t)*SPR_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(spr_ring);}
     if(!spr_page) spr_page=spr_alloc_page();
     if(!spr_ring || !spr_page) {spr_stage="page";return 0;}
     DWORD old,ignored;if(!VirtualProtect(spr_page,0x1000,PAGE_READWRITE,&old)) {spr_stage="page";return 0;}

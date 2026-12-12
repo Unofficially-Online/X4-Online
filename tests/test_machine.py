@@ -128,7 +128,11 @@ class Facts(unittest.TestCase):
     def test_log_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             filler = ''.join(f'[General] row {n}\n' for n in range(4000))
-            tail = '[X4LAN] NATIVE_GATE ADAPTIVE_SCHEDULE tick=900 epoch=2 k=7 pilot_delay=10 kmax=8 resends=9 duplicates=1\n'
+            tail = ('[X4LAN] NATIVE_GATE ADAPTIVE_SCHEDULE tick=900 epoch=2 k=7 pilot_delay=10 kmax=8 resends=9 duplicates=1\n'
+                    '[X4LAN] NATIVE_GATE RENDER_FRAMES tick=600 fps=60 refresh=144 frames=2\n'
+                    '[X4LAN] NATIVE_GATE RENDER_FRAMES tick=1200 fps=58 refresh=144 frames=3\n'
+                    '[X4LAN] NATIVE_GATE DESYNC_RENDER first=1951 fps=57 eff_fps=55 focused=1\n'
+                    '[X4LAN] NATIVE_GATE DESYNC_DAMAGE_RING first=1951 ok=1 rows=40 torn=0 file=x4lan-damage-ring.txt\n')
             path = write(Path(tmp) / 'x4.log', LOG + filler + tail)
             found = machine.log_facts(path, head=4096, tail=1024)
         self.assertEqual(found['x4_build'], {'number': 611726, 'name': '9.00'})
@@ -142,6 +146,10 @@ class Facts(unittest.TestCase):
         self.assertEqual(found['adaptive']['last'], {'epoch': 2, 'k': 7, 'pilot_delay': 10, 'kmax': 8, 'resends': 9,
                                                      'duplicates': 1})
         self.assertEqual(found['adaptive']['schedules'], 1)
+        # log-1: the rendering at the desync (the last row of each kind)
+        self.assertEqual(found['render']['frames'], {'tick': '1200', 'fps': '58', 'refresh': '144', 'frames': '3'})
+        self.assertEqual(found['render']['at_desync']['eff_fps'], '55')
+        self.assertEqual(found['render']['damage_ring']['rows'], '40')
 
 
 class Cache(unittest.TestCase):

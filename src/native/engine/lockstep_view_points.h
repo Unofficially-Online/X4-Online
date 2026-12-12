@@ -369,6 +369,9 @@ static int view_evaluate(view_attention_fn native,void *object) {
 #define VIEW_ROW_CHAIN 4u
 #endif
 #define VIEW_ROW_SEEN 262144u
+/* A row's search of the seen table stops after this many slots (log-1: the rows run in every game with
+ * native_gate_desync_rings; a table near full in a long game must not cost a full scan per evaluation): counted as full. */
+#define VIEW_ROW_PROBES 1024u
 typedef struct {uint64_t tick,key;uint32_t vtable,trigger,chain[VIEW_ROW_CHAIN];int level,camera;unsigned char klass;} view_row_t;
 static view_row_t view_row_ring[VIEW_ROW_RING];
 static struct {const void *object;int level,camera;} view_row_seen[VIEW_ROW_SEEN];
@@ -611,8 +614,8 @@ static void view_row_note(void *object,int level,int camera) {
     if(boot_mode && boot_phase!=3) return; /* loading evaluations are not compared */
     if(!view_rows_started) {memset(view_row_seen,0,sizeof(view_row_seen));view_rows_started=1;}
     unsigned h=(unsigned)(((uintptr_t)object*0x9e3779b97f4a7c15ULL)>>46)&(VIEW_ROW_SEEN-1),n=0;
-    for(;n<VIEW_ROW_SEEN;n++,h=(h+1)&(VIEW_ROW_SEEN-1)) if(!view_row_seen[h].object || view_row_seen[h].object==object) break;
-    if(n==VIEW_ROW_SEEN) {++view_row_full;return;}
+    for(;n<VIEW_ROW_PROBES;n++,h=(h+1)&(VIEW_ROW_SEEN-1)) if(!view_row_seen[h].object || view_row_seen[h].object==object) break;
+    if(n==VIEW_ROW_PROBES) {++view_row_full;return;}
     if(view_row_seen[h].object==object && view_row_seen[h].level==level && view_row_seen[h].camera==camera) return;
     view_row_seen[h].object=object;view_row_seen[h].level=level;view_row_seen[h].camera=camera;
     view_row_t r;memset(&r,0,sizeof(r));r.tick=stats.issued;r.level=level;r.camera=camera;r.vtable=0xffffffffu;r.trigger=view_row_trigger_depth(r.chain,VIEW_ROW_CHAIN);

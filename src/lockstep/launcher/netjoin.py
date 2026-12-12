@@ -12,6 +12,7 @@ A LAN game (a long invite code, an address, a LAN game without a code): the host
 session files its file service offers (netfiles.py), and sends the start on the same connection. A joiner with the
 host's own playtest kit needs no download, and neither does a joiner that keeps the host's session save already (the same
 SHA-256: JoinJob.have_already)."""
+import json
 import time
 import os
 import re
@@ -42,6 +43,10 @@ LOOP_S = 0.2
 # place at once and asks again every PLACE_EVERY_S, at most PLACE_WAIT_S, until a new player's place is free (the returning
 # players are in, or the game runs and a place for players who join while it runs is free). Cancel ends the wait.
 PLACE_EVERY_S = 10
+# Before its ready a joiner beats every JOIN_BEAT_S (its join says so: beat_s): a master frees the slot of a joiner gone
+# silent after 3 missed beats (lobbyfix-3, 12 Dec), not after the lobby's 90 s
+JOIN_BEAT_S = 6
+DOWNLOAD_TRIES = 2   # a session download that fails on this PC (a file in use, a broken line) is started again once, clean
 PLACE_WAIT_S = 1800
 
 
@@ -251,15 +256,20 @@ class JoinJob(netplay.Job):
                 'players_max': int(info.get('players_max') or 0), 'beat': 'lobby',
                 'network': {'mode': str(info.get('mode') or '') or None}}
         self.on_end(lambda: self.leave(game))
+        self.on_stall(lambda: self.leave(game))   # a job let go by the stall limit gives its slot up at once
         self.step_sender = netplay.StepSender(lambda step: master.step(game['game_id'], game['ticket'], step),
                                               netplay.master_error_types(self.net), self.flow.log)
         self.tell_step('lookup')
         self.flow.game_seen(game['game_id'], game['slot'], game['players_max'], 'join')
         game['heartbeat'] = netplay.Heartbeat(master, game['game_id'], game['ticket'], netplay.master_error_types(self.net),
-                                              self.flow.log, state=lambda: (game['beat'], 0))
+                                              self.flow.log, state=lambda: (game['beat'], 0), interval=JOIN_BEAT_S)
         self.flow.copy_text = code or ''
         game['save_listed'] = str((joined['files'].get(netkit.SESSION_SAVE) or {}).get('sha256') or '')
+        # the host's fingerprint, once the master passes it on (a master before it leaves it out: relay mode then checks
+        # against the recipe only; direct mode gets it at the check-in)
+        game['prepared'] = joined.get('prepared') if isinstance(joined.get('prepared'), dict) else None
         files = self.master_session(master, game, joined['files'])
+        files = self.prepared_check(files, game, lambda: self.master_session(master, game, joined['files']))
         # slot 1 too: a continued game hosted by another of its players gives its player 1 back by name (hostslot, 7 Dec)
         if not 1 <= game['slot'] <= files.players:
             raise netplay.JobFailed(f'The master server gave slot {game["slot"]}, which this session does not have.')
@@ -332,6 +342,9 @@ class JoinJob(netplay.Job):
                 name = netplay.clean_name(self.flow.chat_name())
                 if name:   # shown in every player's lobby (9 Dec; an older master ignores it)
                     extra['name'] = name
+                launcher = self.flow.launcher_id()
+                if launcher:   # an earlier join of this launcher that died half-way gives its slot back (lobbyfix-3)
+                    extra.update(launcher=launcher, beat_s=JOIN_BEAT_S)
                 joined = master.join(game_id, self.config.release, code=code, **extra)
             except errors as error:
                 full = joined_full_line(error)
@@ -386,24 +399,27 @@ class JoinJob(netplay.Job):
         errors = netplay.master_error_types(self.net)
         total = sum(int(files[name].get('size') or 0) for name in netkit.SESSION_FILES) or 1
         before = 0
+        kept = []   # the files of this game already here from an earlier join of it (the quiet path: said in one line)
         for name in (netkit.RECIPE, netkit.SESSION_JSON, netkit.SESSION_SAVE):
             spec = files[name]
             size = int(spec.get('size') or 0)
             dest = folder / name
             own = packed_save_spec(folder, spec) if name == netkit.SESSION_SAVE else None
             if own is not None:   # the host packed its save for the upload (savepack): unpacked here, the very same bytes
+                if dest.is_file() and netkit.sha256_file(dest) == own['sha256']:
+                    kept.append(name)
                 self.packed_save(master, game, folder, spec, own, byte_progress(self, 'download', before, total, size))
                 files = {**files, name: own}
                 before += size
                 continue
-            if not (dest.is_file() and netkit.sha256_file(dest) == spec.get('sha256')) and not self.have_already(name, spec, dest):
+            if dest.is_file() and netkit.sha256_file(dest) == spec.get('sha256'):
+                kept.append(name)
+            elif not self.have_already(name, spec, dest):
                 self.show('preparing', f'Downloading the session from the master server ({total >> 20} MB)...',
                           progress={'what': 'download', 'done': before / total})
-                try:
-                    master.download(game['game_id'], game['ticket'], name, dest, spec.get('sha256'), size,
-                                    progress=byte_progress(self, 'download', before, total, size))
-                except errors as error:
-                    raise netplay.JobFailed(f'The download of {name} failed:', netplay.error_why(error)) from None
+                self.fetch_clean(name, dest, lambda: master.download(
+                    game['game_id'], game['ticket'], name, dest, spec.get('sha256'), size,
+                    progress=byte_progress(self, 'download', before, total, size)), errors)
             before += size
             if name == netkit.SESSION_JSON:   # before the save's download: this player's own place is taken now
                 session_json = session_of(dest)
@@ -412,7 +428,137 @@ class JoinJob(netplay.Job):
                     why = returning_place_refusal(dest, game['slot'], set)
                     self.leave(game)   # the place is free again at once for the player it belongs to
                     raise PlaceTaken(*why)
+        if kept:
+            self.flow.log(f'netplay: the session files of this game are here already from an earlier join of it '
+                          f'({", ".join(kept)}; save SHA-256 {str(files[netkit.SESSION_SAVE].get("sha256") or "")[:16]}, '
+                          f'in {folder.name}): reused, no download')
         return self.checked_session(folder, files)
+
+    def fetch_clean(self, name, dest, fetch, errors, source='the master server'):
+        """One session file's download (fetch()), started again once from the start when it fails (lobbyfix-3, 12 Dec: a
+        file in use on this PC, WinError 32, failed a first join and its partial files stayed): the file and its partial
+        copy deleted first. Still failing: the page says plainly which file failed and why. A refusal of the server (a
+        4xx: not this player's game any more) is not tried again."""
+        dest = Path(dest)
+        for attempt in range(1, DOWNLOAD_TRIES + 1):
+            self.check()
+            try:
+                return fetch()
+            except (*tuple(errors), OSError) as error:
+                why = (netplay.error_why(error) if not isinstance(error, OSError) or hasattr(error, 'code')
+                       else (error.strerror or str(error)))[:netplay.LINE_MAX_CHARS]
+                refused = 400 <= int(getattr(error, 'status', 0) or 0) < 500
+                for left in (dest, dest.with_name(dest.name + '.part')):
+                    try:
+                        left.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                self.flow.log(f'netplay: the download of {name} from {source} failed (try {attempt} of {DOWNLOAD_TRIES}): '
+                              f'{type(error).__name__}: {why}' + ('; its partial files deleted' if not refused else ''))
+                if refused or attempt == DOWNLOAD_TRIES:
+                    on_pc = isinstance(error, OSError) and not hasattr(error, 'code')
+                    raise netplay.JobFailed(f'The download of {name} from {source} failed' + (' on this PC' if on_pc else '')
+                                            + f': {why}',
+                                            'Another program may hold the file (a second X4 Online, an antivirus): close it, '
+                                            'then Try again.' if on_pc else 'Check the connection, then Try again.') from None
+                self.show('preparing', f'The download of {name} failed ({why}): starting it again...',
+                          progress={'what': 'download', 'done': 0.0})
+
+    def prepared_check(self, files, game, again):
+        """Before X4 loads a joined game (the owner's order, 11 Dec): this PC's prepared game (the session files and the
+        overlay, fresh or kept from an earlier join) against the host's recipe and, when the host sent one, the host's
+        fingerprint for this slot; the log says 'prepared games equal: yes' or 'no: <item>'.
+        LOG ONLY by default (prepfinger.check_on): one compare, one line, the game loads all the same; nothing in it may
+        stop the join. X4MP_PREPARED_CHECK=enforce: a difference deletes the prepared copy, fetches and builds it again
+        (again()), compares again; still different: a refusal on the page, never a load."""
+        from . import prepfinger
+        if not prepfinger.check_on():
+            try:
+                why, mine = self.prepared_difference(files, game)
+                if mine:
+                    game['prepared_mine'] = mine
+                self.prepared_files = files
+                self.prepared_line(game, why, mine)
+                if why is not None:
+                    self.flow.log(f'netplay: the prepared-game check only logs: loaded all the same '
+                                  f'({prepfinger.SWITCH_ENV}={prepfinger.ENFORCE} would fetch again and refuse)')
+            except Exception as error:   # log only: the check never stops a join
+                self.flow.log(f'netplay: prepared games equal: not known (the check failed: {type(error).__name__}: '
+                              f'{error}); loaded all the same')
+            return files
+        for attempt in (1, 2):
+            why, mine = self.prepared_difference(files, game)
+            if why is None:
+                game['prepared_mine'] = mine
+                self.prepared_files = files
+                self.prepared_line(game, why, mine)
+                return files
+            self.flow.log(f'netplay: prepared games equal: no: {why}' +
+                          (': deleted, fetched and built again' if attempt == 1 else ' (after fetching and building again)'))
+            if attempt == 2:
+                break
+            self.drop_prepared(files, why)
+            files = again()
+        raise netplay.JobFailed(f'This PC could not prepare the same game as the host: {why}.',
+                                'Nothing was loaded. Try again; if it stays, send a problem report.')
+
+    def prepared_line(self, game, why, mine):
+        """The joiner's log line of its pre-load check (the host's log says the same per player: netlan.note_prepared)."""
+        from . import prepfinger
+        said = prepfinger.line(mine) if mine else 'no fingerprint of this PC'
+        if why is not None:
+            self.flow.log(f'netplay: prepared games equal: no: {why} ({said})')
+        elif game.get('prepared'):
+            self.flow.log(f'netplay: prepared games equal: yes (this PC against the host\'s), {said}')
+        else:
+            self.flow.log(f'netplay: prepared game checked against the host\'s recipe ({said}); '
+                          'the host sent no fingerprint (an older host, or a master game: compared at the check-in '
+                          'in direct mode)')
+
+    def prepared_difference(self, files, game):
+        """(the first item that differs, or None; this PC's fingerprint or None)."""
+        from . import prepfinger
+        recipe_file = Path(files.snapshot).parent / netkit.RECIPE
+        try:
+            recipe = json.loads(recipe_file.read_text(encoding='utf-8')) if recipe_file.is_file() else files.recipe
+            why = prepfinger.self_check(files, recipe)
+            mine = prepfinger.of_session(files, self.config.release)
+        except (OSError, ValueError) as error:
+            return f'the prepared files could not be read ({type(error).__name__})', None
+        if why is None and game.get('prepared'):
+            why = prepfinger.first_difference(mine, game['prepared'], game['slot'])
+        return why, mine
+
+    def drop_prepared(self, files, why):
+        """The prepared copy deleted: the overlay always, the session save too when it is the save that differs (or
+        the release / gate DLL: everything is fetched again)."""
+        folder = Path(files.snapshot).parent
+        shutil.rmtree(Path(files.overlay), ignore_errors=True)
+        if why not in ('overlay', 'config') and not str(why).startswith('slot '):
+            for name in netkit.SESSION_FILES:
+                (folder / name).unlink(missing_ok=True)
+
+    def compare_at_check_in(self, game, answer):
+        """A master game in direct mode: the host's check-in answer carries its fingerprint: compared before the load;
+        a difference is logged; with X4MP_PREPARED_CHECK=enforce it is a refusal (this X4 runs the prepared game already:
+        no rebuild here)."""
+        from . import prepfinger
+        theirs = answer.get('prepared') if isinstance(answer, dict) else None
+        mine = game.get('prepared_mine')
+        if not isinstance(theirs, dict) or not mine:
+            self.flow.log('netplay: the host sent no fingerprint at the check-in: its prepared game is not compared')
+            return
+        why = prepfinger.first_difference(mine, theirs, game['slot'])
+        if why is None:
+            self.flow.log(f'netplay: prepared games equal: yes (check-in), fingerprint {theirs.get("digest")}')
+            return
+        self.flow.log(f'netplay: prepared games equal: no: {why} (check-in; host '
+                      f'{theirs.get("digest")}, this PC {mine.get("digest")})')
+        if not prepfinger.check_on():
+            self.flow.log('netplay: the prepared-game check only logs: loaded all the same')
+        else:
+            raise netplay.JobFailed(f'This PC could not prepare the same game as the host: {why}.',
+                                    'Nothing was loaded. Join again; if it stays, send a problem report.')
 
     def claim_own_place(self, game, session, players):
         """A continued game (names-1): a returning player takes its own slot back by itself when it was given another
@@ -481,11 +627,9 @@ class JoinJob(netplay.Job):
         size = int(spec.get('size') or 0)
         self.show('preparing', f'Downloading the session from the master server ({size >> 20} MB packed)...',
                   progress={'what': 'download', 'done': 0.0})
-        try:
-            master.download(game['game_id'], game['ticket'], netkit.SESSION_SAVE, pack, spec.get('sha256'), size,
-                            progress=progress)
-        except netplay.master_error_types(self.net) as error:
-            raise netplay.JobFailed(f'The download of {netkit.SESSION_SAVE} failed:', netplay.error_why(error)) from None
+        self.fetch_clean(netkit.SESSION_SAVE, pack, lambda: master.download(
+            game['game_id'], game['ticket'], netkit.SESSION_SAVE, pack, spec.get('sha256'), size, progress=progress),
+            netplay.master_error_types(self.net))
         if not savepack.is_pack(pack):
             os.replace(pack, dest)
             return
@@ -537,8 +681,9 @@ class JoinJob(netplay.Job):
     def install(self, files):
         """X4 with the session, then its Multiplayer page: this player is ready only once the page is up (or the wait
         for it is over: the ready then says page false, and the load keeps the long wait; netplay.LOAD_LEAD_S)."""
+        self.wanted()   # cancelled during the download or the overlay's build: X4 stays as it is (lobbyfix-1)
         self.show('preparing', 'X4 starts with the session (about a minute)...', progress={'what': 'session', 'done': 0.0})
-        self.flow.backend.install_session(files, lambda done: self.progress('session', done))
+        self.flow.backend.install_session(files, lambda done: self.progress('session', done), check=self.wanted)
         self.check()
         self.show('preparing', 'X4 starts with the session: waiting for its Multiplayer page...',
                   progress={'what': 'session', 'done': 1.0})
@@ -554,6 +699,8 @@ class JoinJob(netplay.Job):
                 game['master'].ready(game['game_id'], game['ticket'], pings=pings)
         except netplay.master_error_types(self.net) as error:
             raise netplay.JobFailed('The master server did not take this player as ready:', netplay.error_why(error)) from None
+        if game.get('heartbeat') is not None:   # ready: the master's long idle limit holds again; the usual beat
+            game['heartbeat'].interval = netplay.HEARTBEAT_S
         self.tell_step('ready')
 
     def wait_for_master_start(self, game, files, hint):
@@ -650,6 +797,9 @@ class JoinJob(netplay.Job):
     def relay_address(self, start, game, hint):
         """Relay mode: the master's relay. Direct mode: the host's address that takes this PC's check-in."""
         if start['mode'] != 'direct':
+            if not game.get('prepared'):   # the master passes only the fields it knows (a master update carries it)
+                self.flow.log('netplay: the host\'s fingerprint did not reach this PC (relay mode): checked against the '
+                              'recipe only')
             return netplay.resolve_ipv4(start['host'])
         lan = game['info'].get('lan') if isinstance(game['info'].get('lan'), dict) else {}
         tcp_port = self.lobby_port(start, game)
@@ -661,7 +811,17 @@ class JoinJob(netplay.Job):
         self.show('loading', 'The game starts: reaching the host...', network=game['network'])
         began = time.monotonic()
         while True:   # its lobby may be busy a moment (the host's launcher at its start): asked again, Cancel stops
-            reached = netlan.check_in(addresses, game['game_id'], game['slot'], log=self.flow.log)
+            answers = []
+            reached = netlan.check_in(addresses, game['game_id'], game['slot'], log=self.flow.log, answers=answers,
+                                      prepared=game.get('prepared_mine'))
+            if reached is not None:   # before the load: the host's prepared game against this PC's (prepfinger)
+                try:
+                    self.compare_at_check_in(game, answers[-1] if answers else {})
+                except netplay.JobFailed:
+                    raise
+                except Exception as error:   # the check never stops a join by a fault of its own
+                    self.flow.log(f'netplay: prepared games equal: not known (the check-in compare failed: '
+                                  f'{type(error).__name__}: {error}); loaded all the same')
             if reached is not None or time.monotonic() - began >= CHECK_IN_WAIT_S:
                 break
             self.show('loading', 'The game starts: waiting for the host to answer...', network=game['network'])
@@ -768,7 +928,10 @@ class JoinJob(netplay.Job):
         game['late'] = game['slot'] in game['open'] or bool(game.get('running'))
         if not game['late']:
             self.install(files)
-        lobby.send(sock, {'ready': True, 'page': bool(getattr(self, 'page', False))})   # page: netplay.LOAD_LEAD_S
+        ready = {'ready': True, 'page': bool(getattr(self, 'page', False))}   # page: netplay.LOAD_LEAD_S
+        if game.get('prepared_mine'):   # the host's log and record say whether the prepared games are equal
+            ready['prepared'] = game['prepared_mine']
+        lobby.send(sock, ready)
         self.tell_step('ready')
         start = self.wait_for_lan_start(lines, game, files)
         sock.close()
@@ -832,7 +995,10 @@ class JoinJob(netplay.Job):
         game = self.admitted(answer, address)
         self.step_sender = netplay.StepSender(lambda step: lobby.send(sock, {'step': step}), (OSError,), self.flow.log,
                                               inline=True)
+        game['prepared'] = answer.get('prepared') if isinstance(answer.get('prepared'), dict) else None
         files = self.lan_session(answer, game, address)
+        if files is not self.flow.backend.kit_session():   # the host's own playtest kit: this PC has that session
+            files = self.prepared_check(files, game, lambda: self.lan_session(answer, game, address))
         if not 1 <= game['slot'] <= files.players:
             raise netplay.JobFailed(f'The host gave slot {game["slot"]}, which this session does not have.')
         return sock, lines, game, files
@@ -917,11 +1083,9 @@ class JoinJob(netplay.Job):
             if not (dest.is_file() and netkit.sha256_file(dest) == spec.get('sha256')) and not self.have_already(name, spec, dest):
                 self.show('preparing', f'Downloading the session from the host ({total >> 20} MB)...',
                           progress={'what': 'download', 'done': before / total})
-                try:
-                    netfiles.fetch(address, port, game['token'], game['slot'], name, dest, str(spec.get('sha256')),
-                                   progress=byte_progress(self, 'download', before, total, size))
-                except (netfiles.FetchError, OSError) as error:
-                    raise netplay.JobFailed('The download from the host failed:', str(error)[:netplay.LINE_MAX_CHARS]) from None
+                self.fetch_clean(name, dest, lambda: netfiles.fetch(
+                    address, port, game['token'], game['slot'], name, dest, str(spec.get('sha256')),
+                    progress=byte_progress(self, 'download', before, total, size)), (netfiles.FetchError,), source='the host')
             before += size
         return self.checked_session(folder, files)
 

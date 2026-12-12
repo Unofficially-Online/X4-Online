@@ -1226,6 +1226,110 @@
   </cue>
   <!-- Test fixture (script op sector_warp, canonical: in every client's plan at the same tick): slot SLOT's ship into
        another sector at a place, at rest (players far apart: other clusters, other physics scenes and attention). -->
+  <!-- Test only (hyperion-4: the Hyperion story walk; script op hyp_bot, in every client's plan at the same tick): the
+       story's stage read from its own cue states, and SLOT's ship moved to where the next stage happens: into a trigger
+       sector (or out of it again, so the next entry calls), 2 km before the gate the story wants scanned, 30 km / 15 km
+       from the Hyperion, near the station the Hyperion flies to. SHORTCUT (marked did=hyp_home): the Hyperion itself is
+       moved 6 km from that station instead of its long flight. One row HYP_BOT per client: equal rows = in step. -->
+  <cue name="HypBot" instantiate="true">
+   <conditions><event_ui_triggered screen="'X4LAN_UiReplay'" control="'HypBot'"/></conditions>
+   <actions>
+    <set_value name="$Ship" exact="event.param3.$ship"/>
+    <set_value name="$H" exact="md.Story_Hyperion.Start"/>
+    <set_value name="$Did" exact="'none'"/>
+    <set_value name="$Stage" exact="'S0'"/>
+    <set_value name="$Target" exact="null"/>
+    <set_value name="$Metres" exact="0"/>
+    <do_if value="md.Story_Hyperion.Ch2_Complete.state == cuestate.complete">
+     <set_value name="$Stage" exact="'done'"/>
+    </do_if>
+    <do_elseif value="md.Story_Hyperion.Ch2_3_Hyperion_Reward.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S12'"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch2_3_Deliver_Inventory.state == cuestate.active or md.Story_Hyperion.Ch2_3_Deliver_Inventory.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S11'"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch2_3_Hyperion_First_Reward.state == cuestate.active or md.Story_Hyperion.Ch2_3_Hyperion_First_Reward.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S10'"/>
+     <set_value name="$Target" exact="@$H.$ShipHyperionGeneric"/>
+     <set_value name="$Metres" exact="3000"/>
+     <!-- created docked at the faction's station: near that station instead (the owner docks there: op hyp_claim) -->
+     <do_if value="@$H.$ShipHyperionGeneric.dock and @$H.$TargetStation.exists">
+      <set_value name="$Target" exact="$H.$TargetStation"/>
+      <set_value name="$Metres" exact="6000"/>
+     </do_if>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch2_3_Scene_Sink.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S9b'"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch2_Scene_Station.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S9'"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch2_2_HyperionPilot_FlyHome.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S8'"/>
+     <do_if value="@$H.$TargetStation.exists and @$H.$HyperionOriginalShip.exists and $H.$HyperionOriginalShip.distanceto.{$H.$TargetStation} gt 15km">
+      <create_position name="$HPos" space="$H.$TargetStation.zone" object="$H.$TargetStation"/>
+      <warp object="$H.$HyperionOriginalShip" zone="$H.$TargetStation.zone">
+       <position value="position.[$HPos.x, $HPos.y + 1500m, $HPos.z - 6000m]"/>
+      </warp>
+      <set_value name="$Did" exact="'hyp_home'"/>
+     </do_if>
+     <set_value name="$Target" exact="@$H.$TargetStation"/>
+     <set_value name="$Metres" exact="8000"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch2_Contact.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S7'"/>
+     <set_value name="$Target" exact="@$H.$HyperionOriginalShip"/>
+     <set_value name="$Metres" exact="15000"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch1_3_Hyperion_Sector.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S6'"/>
+     <set_value name="$Target" exact="@$H.$HyperionOriginalShip"/>
+     <set_value name="$Metres" exact="30000"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch1_3_Investigate_Gates.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S5'"/>
+     <set_value name="$Target" exact="@$H.$Investigation_CorrectGate"/>
+     <set_value name="$Metres" exact="2000"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Ch1_3_Breadcrumbs.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S4'"/>
+    </do_elseif>
+    <do_elseif value="@$H.$MissionAccepted">
+     <set_value name="$Stage" exact="'S3'"/>
+    </do_elseif>
+    <do_elseif value="md.Story_Hyperion.Hyperion_Sighting_Start.state == cuestate.complete">
+     <set_value name="$Stage" exact="'S1'"/>
+    </do_elseif>
+    <do_elseif value="@$Ship.isoperational">
+     <!-- not called yet: in and out of Argon Prime (a trigger sector) -->
+     <do_if value="$Ship.sector.macro.ismacro.{macro.cluster_14_sector001_macro}">
+      <find_sector name="$To" macro="macro.cluster_01_sector001_macro"/>
+     </do_if>
+     <do_else>
+      <find_sector name="$To" macro="macro.cluster_14_sector001_macro"/>
+     </do_else>
+     <warp object="$Ship" sector="$To">
+      <position x="0m" y="3000m" z="0m"/>
+      <rotation yaw="0deg" pitch="0deg" roll="0deg"/>
+     </warp>
+     <set_value name="$Did" exact="'sector_' + $To.macro.id"/>
+    </do_elseif>
+    <do_if value="@$Ship.isoperational and @$Target.exists and $Metres gt 0 and $Ship.distanceto.{$Target} gt ($Metres * 1m + 2500m)">
+     <create_position name="$TPos" space="$Target.zone" object="$Target"/>
+     <set_value name="$Spot" exact="position.[$TPos.x, $TPos.y, $TPos.z - $Metres * 1m]"/>
+     <create_orientation name="$Look" orientation="look_at" refposition="$TPos">
+      <position value="$Spot"/>
+     </create_orientation>
+     <warp object="$Ship" zone="$Target.zone">
+      <position value="$Spot"/>
+      <rotation value="$Look"/>
+     </warp>
+     <set_value name="$Did" exact="$Did + '+goto_' + $Target.macro.id"/>
+    </do_if>
+    <debug_text text="'[X4LAN] HYP_BOT slot=%s stage=%s did=%s ship=%s sector=%s acc=%s ch=%s trig=%s start=%s inv=%s isec=%s gate=%s hyp=%s tsta=%s gen=%s choice=%s genown=%s hypown=%s dauown=%s time=%s'.[event.param3.$slot, $Stage, $Did, @$Ship.idcode, @$Ship.sector.macro.id, @$H.$MissionAccepted, @$H.$CurrentChapter, md.Story_Hyperion.Hyperion_Sighting_Triggers.state, md.Story_Hyperion.Hyperion_Sighting_Start.state, md.Story_Hyperion.Ch1_3_Investigate_Gates.state, @$H.$Sector_Investigation.macro.id, @$H.$Investigation_CorrectGate.idcode, @$H.$HyperionOriginalShip.idcode, @$H.$TargetStation.idcode, @$H.$ShipHyperionGeneric.idcode, @$H.$ParanidFactionChoice.id, @$H.$ShipHyperionGeneric.owner.id, @$H.$HyperionOriginalShip.owner.id, @$H.$ShipDaughterGeneric.owner.id, player.age]"/>
+   </actions>
+  </cue>
   <cue name="SectorWarp" instantiate="true">
    <conditions><event_ui_triggered screen="'X4LAN_UiReplay'" control="'SectorWarp'"/></conditions>
    <actions>

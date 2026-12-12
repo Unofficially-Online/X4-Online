@@ -133,6 +133,10 @@ D.ON={
  {'native_gate_scope_flags','active','','the scope questions answered by entry counts, inside a cache build too (Windows gate)'},
  -- Three of a PC's own choice, the same simulation (6 Dec: one client with them, one without, in sync).
  {'native_gate_physics_calls',true,'','the physics step without a Sleep(0) after each job and without the signal of a lock nobody waits for (Windows gate)'},
+ -- Observe only (log-1, 12 Dec): the last hull/shield changes and the area damage path's inputs, kept in memory and written beside
+ -- the log only at a desync (x4lan-damage-ring.txt), so a health split in a real game names its input (desync-9).
+ {'native_gate_damage_ring',true,'','the last hull and shield changes kept in memory, written beside the log at a desync (Windows gate)'},
+ {'native_gate_desync_rings',true,'','the event order and view point rows kept in their rings, written beside the log at a desync (Windows gate)'},
  {'native_gate_traffic_signal',true,'','the reader locks of mass traffic and the view caches signal only while a writer waits (Windows gate)'},
  {'native_gate_radar_walk',true,'','the radar scan finds its objects with the next ones fetched ahead: the same objects in the same order (Windows gate)'},
  {'native_gate_texture_find',true,'','the UI finds a texture by name where it found it last (Windows gate)'},
@@ -524,6 +528,9 @@ D.ON={
  -- plotting client alone (GetZoneAt), and the map's and the course's own route displays made and stamped zones there too:
  -- the showcase's 4-client take of 2 Dec parted at tick 491 on such courses.
  {'native_gate_tempzone_local',true,'native_gate_runtime_ids_local','a course to a place in space is plotted on the sector itself: no temporary zone is made and no zone use stamped for one client display (the map, a course and its route); the flight makes its zones on every client alike'},
+ -- X4's order and account ID maps outlive a load in the same process (norestart-13, 12 Dec: the owner's round 4 after
+ -- three in-place resyncs: build task IDs apart, slot 2's cancel of a ship build missed on the host, out of sync at 29246).
+ {'native_gate_id_maps',true,'','every load starts the order and account IDs of X4 where a freshly started X4 starts them: an in-place resync hands out the same build task, trade and order IDs on every PC'},
  {'native_gate_render_fps',240,'native_gate_lookahead native_gate_tick_hz native_gate_snapshot_sha native_gate_serial_pathing native_gate_radar_serial native_gate_render_rng_split native_gate_mass_traffic=sync native_gate_region_pass=sync native_gate_runtime_ids_local','frames drawn between the steps, up to the display refresh rate (at most 240 per second; 60 while the game window is in the background)'},
  {'native_gate_render_midstep',true,'native_gate_render_fps','one more frame drawn in each step, after its pathing join: about twice the frames shown at the 30 Hz tick in a busy scene (display only)'},
  {'native_gate_ui_frames',true,'native_gate_render_fps','the map and the fullscreen menus move in every drawn frame, between the steps too: the map camera, its drag and zoom, the menus (presentation only)'},
@@ -612,6 +619,7 @@ D.DIAGNOSTIC={
  {'native_gate_sample_profile_dumps','SAMPLE_PROFILE_DUMP rows: every sampler row so far at these ticks, the phases of a run as differences (measurement)'},
  {'native_gate_world_hash_watch','WORLD rows of watched objects'},
  {'native_gate_world_health_ticks','WORLD_HEALTH rows'},
+ {'native_gate_health_watch','HEALTH_WATCH_ROW: every write of the first watched object hull and shield value, with the writer (Windows)'},
  {'native_gate_world_hash_join','hot join census: one more world capture at the join T+1'},
  {'native_gate_world_trace_ticks','world trace'},
  {'native_gate_world_trace_early','world trace manifest'},
@@ -921,6 +929,7 @@ D.EXCLUDED={
  {'native_gate_again','a second session in the same X4 from the gate DLL copy n (x4lan_gate_64_<n>.dll; test only, experiment E1a/E1b of norestart-1): off'},
  {'native_gate_again_evict','with native_gate_again: objects of the first session still alive in the ID table taken out of it instead of refusing (test only, experiment E1a of norestart-3; not a fix): off'},
  {'native_gate_again_release_players','with native_gate_again: the extra players of the first session released to X4 at the start menu after its teardown (test only, norestart-3): off'},
+ {'native_gate_again_release','with native_gate_again: false keeps the session buffers of a finished copy at the start menu (gate.release frees them unless false; norestart-14): an opt-out, not a session line'},
  {'native_gate_inplace_left','the continued games that can still load in these X4s (the launcher writes it in a resync-in-place game; the pages then say X4 stays open): words only, not a session default'},
  {'native_gate_cpu_core','a core of its own for the simulation thread (lockstep_cpu_home.h; wall-clock only): a candidate, off until measured in a session'},
  {'native_gate_gravidar_turn','the radar scans a 20th or 40th of the sectors without a player in a pass, not a tenth (lockstep_gravidar_turn.h; every client alike): off, with native_gate_gravidar_scanned it parted a battle (6 Dec)'},

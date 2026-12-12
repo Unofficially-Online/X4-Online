@@ -10,6 +10,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 import shutil
 
@@ -200,6 +201,75 @@ def remove_tree(path):
         shutil.rmtree(path, onerror=_writable_again)
 
 
+# A file in a profile that another program holds open (12 Dec, a restarting resync on a test PC: the host's
+# 'HostJob failed at starting': remove_tree raised WinError 32 on the profile's x4ls-c1.log, held by a log copier; on a
+# player's PC an antivirus, a search indexer, an editor, or the last X4 not quite gone): the wipe is tried again for
+# LOCKED_WAIT_S, then everything that can go goes and a file that stays locked is set aside, emptied or kept, said in one
+# line each (locked_notes), and the start goes on. Only a locked file X4 or the gate would READ at the start (not one
+# of KEPT_WHEN_LOCKED: logs and the gate's own dumps, which X4 never reads) that cannot even be set aside stops it.
+LOCKED_WAIT_S = 5.0
+LOCKED_EVERY_S = 0.5
+KEPT_WHEN_LOCKED = ('*.log', '*.dmp', 'x4lan-census-*.txt', 'x4lan-*-ring.txt', 'x4lan-crash.txt')
+locked_notes = []   # clear_profile(): one line per file of the last prepare that another program held
+
+
+class ProfileLocked(OSError):
+    """A file X4 reads at its start is held by another program and could not be set aside."""
+
+
+def clear_profile(path, wait_s=None, sleep=time.sleep, remove=None):
+    """Empty a profile folder for prepare(): remove_tree, tried again every LOCKED_EVERY_S for wait_s seconds while a
+    file in it is in use; then what can go goes and each file that stays locked is set aside (renamed), emptied (a log)
+    or kept (locked_note). [notes]: one line per locked file (none when the folder went)."""
+    remove = remove or remove_tree
+    deadline = time.monotonic() + (LOCKED_WAIT_S if wait_s is None else wait_s)
+    while True:
+        try:
+            remove(path)
+            return []
+        except OSError:
+            if not Path(path).exists():
+                return []
+            if time.monotonic() >= deadline:
+                break
+            sleep(LOCKED_EVERY_S)
+    notes = []
+    for root, dirs, files in os.walk(path, topdown=False):
+        for name in files:
+            entry = Path(root) / name
+            try:
+                _writable_again(os.unlink, str(entry), None)
+            except OSError:
+                notes.append(locked_note(entry, Path(path)))
+        for name in dirs:
+            try:
+                os.rmdir(Path(root) / name)
+            except OSError:
+                pass   # a kept file is in it
+    return notes
+
+
+def locked_note(entry, top):
+    """A file that stays in use: set aside (renamed out of X4's way), else emptied when it is one X4 never reads (a log),
+    else kept when it is one of KEPT_WHEN_LOCKED; else ProfileLocked. The line for the log."""
+    rel = entry.relative_to(top).as_posix()
+    harmless = any(entry.match(pattern) for pattern in KEPT_WHEN_LOCKED)
+    aside = entry.with_name(f'{entry.name}.in-use-{int(time.time())}')
+    try:
+        os.replace(entry, aside)
+        return f'profile: {rel} is in use by another program: set aside as {aside.name}; the session starts anyway'
+    except OSError:
+        pass
+    if harmless:
+        try:
+            with open(entry, 'r+b') as handle:
+                handle.truncate(0)
+            return f'profile: {rel} is in use by another program: emptied; the session starts anyway'
+        except OSError:
+            return f'profile: {rel} is in use by another program: kept; the session starts anyway'
+    raise ProfileLocked(f'{rel} in the X4 profile {top.name} is in use by another program (close it, then start again)')
+
+
 # X4's own UI memory of a profile: which help windows were shown and dismissed (the map's "default behaviour / priority
 # orders" help among them), menu layouts, map filters, "don't show again" ticks. UI only (no game state, nothing the
 # session sets). A player's multiplayer profile keeps it from one prepare() to the next (it was wiped with the profile,
@@ -252,9 +322,9 @@ def prepare(profile, extension_ids, width=1280, height=720, snapshot=None, root=
     kept = ownsettings.remember(path, source) if source and path.is_dir() else {}
     ui_memory = kept_ui_memory(path, source) if own is not None else {}
     libraries, library_notes = kept_libraries(path, source) if own is not None else ({}, [])
-    if path.exists():
-        remove_tree(path)
-    (path / 'save').mkdir(parents=True)
+    global locked_notes
+    locked_notes = clear_profile(path) if path.exists() else []   # a file merely in use never stops the start
+    (path / 'save').mkdir(parents=True, exist_ok=True)
     (path / 'config.xml').write_text(with_settings(config_xml(width, height, fast, borderless), settings))
     last_note = ''
     ownsettings.last_held = []
@@ -267,8 +337,8 @@ def prepare(profile, extension_ids, width=1280, height=720, snapshot=None, root=
         (path / name).write_bytes(data)
     for name, data in libraries.items():
         (path / name).write_bytes(data)
-    if library_notes:
-        last_note = '; '.join(filter(None, [last_note] + library_notes))
+    if library_notes or locked_notes:
+        last_note = '; '.join(filter(None, [*locked_notes, last_note] + library_notes))
     if snapshot:
         shutil.copyfile(snapshot, path / 'save' / SNAPSHOT_SLOT)
     global speech_lines
@@ -387,6 +457,9 @@ def collect(profile, logfile, out, root=None):
         shutil.copy2(path / logfile, out / 'engine-output.log')  # the name the census tools read
     if (path / 'x4lan-crash.txt').is_file():  # the crash note (native_gate_crash_note): an unhandled exception's CRASH line
         shutil.copy2(path / 'x4lan-crash.txt', out / 'x4lan-crash.txt')
+    for name in ('x4lan-damage-ring.txt', 'x4lan-event-ring.txt', 'x4lan-view-ring.txt'):   # the gate's desync rings (report.RING_FILES), written at a desync
+        if (path / name).is_file():
+            shutil.copy2(path / name, out / name)
     # The census record (native_gate_world_record): the objects of the last captures, for tools/dev/census_record_diff.py.
     for record in sorted(path.glob('x4lan-census-*.txt')) if path.is_dir() else []:
         shutil.copy2(record, out / record.name)

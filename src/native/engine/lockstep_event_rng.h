@@ -185,7 +185,7 @@ static int event_rng_arm(int mode,int order_installed) {
     if(!stats.active || !boot_mode || boot_phase || stats.issued || GetCurrentThreadId()!=ui_thread) return 0;
     if(!world_identity_installed || !order_installed) {event_rng_stage="needs";return 0;}
     if(!event_rng_pins()) {event_rng_stage="pins";return 0;}
-    if(!event_rng_ring) event_rng_ring=VirtualAlloc(NULL,sizeof(event_rng_row_t)*EVENT_RNG_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!event_rng_ring) {event_rng_ring=VirtualAlloc(NULL,sizeof(event_rng_row_t)*EVENT_RNG_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(event_rng_ring);}
     if(!event_rng_ring) {event_rng_stage="ring";return 0;}
     event_rng_reset();event_rng_mode=mode;event_rng_stage="armed";InterlockedExchange(&event_rng_armed,1);return 1;
 }

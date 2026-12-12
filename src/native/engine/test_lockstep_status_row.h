@@ -31,7 +31,7 @@
     X(path_transforms_status) X(body_pose_status) X(path_budget_status) X(worker_layout_status) \
     X(render_rng_split_status) X(render_frames_status) X(parked_status) X(render_present_status) \
     X(render_pace_status) X(render_midstep_status) X(render_smooth_status) X(render_wide_status) X(crowd_watch_status) X(ui_frames_status) \
-    X(render_display_status) X(render_radar_status) X(render_radar_bars_status) X(render_shots_status) X(render_foot_status) X(foot_predict_status) X(walk_smooth_status) X(pilot_early_status) X(input_times_status) \
+    X(render_display_status) X(render_radar_status) X(render_radar_bars_status) X(render_shots_status) X(render_foot_status) X(foot_predict_status) X(walk_smooth_status) X(pilot_early_status) X(input_times_status) X(id_maps_status) \
     X(bullet_cadence_status) X(cutscene_ready_status) X(speak_timer_status) X(speech_local_status) \
     X(md_media_status) X(md_fullscreen_status) X(speech_clock_status) X(world_nav_status) X(nav_cadence_status) \
     X(nav_player_status) X(camera_anchor_status) X(camera_offset_status) X(camera_perturb_status) \
@@ -39,7 +39,7 @@
     X(ui_cargo_status) X(ui_lazy_status) X(ui_lazy_callers) X(ui_exports_status) X(script_rng_status) X(scope_flags_status) X(traffic_signal_status) X(traffic_keep_status) X(radar_walk_status) X(texture_find_status) \
     X(md_timed_rng_status) X(boot_hold_status) X(md_resume_rng_status) X(ai_wait_rng_status) \
     X(economy_load_rng_status) X(find_order_status) X(region_rng_status) X(spawn_rng_status) \
-    X(created_identities_status) X(actor_rng_all_status) X(actor_rng_ml_status) X(cpu_home_status) X(physics_calls_status) X(ctl_setpoint_status) X(load_steer_status) X(load_keys_status) X(speech_language_status)
+    X(created_identities_status) X(actor_rng_all_status) X(actor_rng_ml_status) X(cpu_home_status) X(physics_calls_status) X(damage_ring_status) X(engine_refresh_rng_status) X(ctl_setpoint_status) X(load_steer_status) X(load_keys_status) X(speech_language_status)
 
 #define TEST_SROW_FAULTS 0u   /* methods known to fault while their module is not armed */
 static uint64_t test_srow_strings,test_srow_nils;static size_t test_srow_length;static char test_srow_text[96];

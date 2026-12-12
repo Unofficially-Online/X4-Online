@@ -168,11 +168,17 @@ static unsigned spl_input_owner;
  * host's logs had mission lines, pages 20004, 20101 and 20109, requested inside slot 2's scope in frames of no cue of
  * player 2's own, owner=0 scope=2: they took the step's answer, muted on client 2 away from player 1; in slot k's scope
  * X4's player is player k's, so its lines are). */
+static unsigned cvo_owner_now(void);     /* lockstep_conversation_owner.h: the conversation's owner slot (0 nobody) */
+/* ...else, outside every frame and scope, the owner 2..N of the conversation of now: the lines of a conversation MD
+ * started for player k (its manager speaks them in no frame; 12 Dec, hyperion-5, Hyperion chapter 2: SPEECH_START
+ * owner=0, the pilot's and the huntress' lines voiced on client 1 and muted on client 2, player 2's conversation). */
 static unsigned spl_request_slot(void) {
     const unsigned cue=mpp_show_slot();
     if(cue) return cue;
     if(spl_input_owner) return spl_input_owner;
-    return pstk_scope_slot>=2 && pstk_scope_slot<=PILOT_SLOTS?pstk_scope_slot:0u;
+    if(pstk_scope_slot>=2 && pstk_scope_slot<=PILOT_SLOTS) return pstk_scope_slot;
+    {const unsigned talk=cvo_owner_now();if(talk>=2 && talk<=PILOT_SLOTS) return talk;}
+    return 0u;
 }
 static int ifb_install(void);static void ifb_restore(void);   /* lockstep_input_feedback.h */
 /* lockstep_md_media.h: the requesting player's own call picture in the manager's +0xa8 around X4's request (spl_queue) */

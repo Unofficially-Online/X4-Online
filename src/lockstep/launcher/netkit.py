@@ -400,6 +400,60 @@ def beside_fits(free_gib=BESIDE_FREE_GIB, status=None):
     return available >= free_gib * (1 << 30)
 
 
+def memory_status():
+    """This PC's memory (GlobalMemoryStatusEx): {'total', 'available' (physical), 'commit_limit', 'commit_available'
+    (what Windows can still promise: RAM + page file less what is promised)} in bytes, or None off Windows / unknown."""
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong), ('total', ctypes.c_ulonglong),
+                    ('available', ctypes.c_ulonglong), ('total_page', ctypes.c_ulonglong),
+                    ('available_page', ctypes.c_ulonglong), ('total_virtual', ctypes.c_ulonglong),
+                    ('available_virtual', ctypes.c_ulonglong), ('available_extended', ctypes.c_ulonglong)]
+    status = MemoryStatus()
+    status.length = ctypes.sizeof(MemoryStatus)
+    try:
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+    except (OSError, AttributeError):
+        return None
+    return {'total': int(status.total), 'available': int(status.available),
+            'commit_limit': int(status.total_page), 'commit_available': int(status.available_page)}
+
+
+def process_memory(pid):
+    """A process's {'private' (PrivateUsage: its commit), 'ws' (working set)} in bytes (K32GetProcessMemoryInfo), or
+    None (off Windows, gone, not allowed)."""
+    if sys.platform != 'win32' or not pid:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD), ('peak_ws', ctypes.c_size_t),
+                    ('ws', ctypes.c_size_t), ('peak_paged_pool', ctypes.c_size_t), ('paged_pool', ctypes.c_size_t),
+                    ('peak_nonpaged_pool', ctypes.c_size_t), ('nonpaged_pool', ctypes.c_size_t),
+                    ('pagefile', ctypes.c_size_t), ('peak_pagefile', ctypes.c_size_t), ('private', ctypes.c_size_t)]
+    try:
+        kernel = ctypes.windll.kernel32
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x1000, False, int(pid))   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            counters = Counters()
+            counters.cb = ctypes.sizeof(Counters)
+            if not kernel.K32GetProcessMemoryInfo(wintypes.HANDLE(handle), ctypes.byref(counters), counters.cb):
+                return None
+            return {'private': int(counters.private), 'ws': int(counters.ws)}
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 def available_memory():
     """Free physical memory in bytes (GlobalMemoryStatusEx), or None."""
     if sys.platform != 'win32':
@@ -1219,6 +1273,9 @@ def joined_session(kit, folder, recipe, progress=None, log=print, run=None):
     if (overlay / RECIPE).is_file():
         built = read_json(overlay / RECIPE)
         if built.get('gate_dll_sha') == dll_sha and built.get('snapshot_sha') == recipe['snapshot_sha']:
+            # the quiet path said (a re-join of the same game): which overlay ran shows in the log
+            log(f'netplay: the overlay of this game is here already (gate DLL {dll_sha[:16]}, snapshot '
+                f'{str(recipe["snapshot_sha"])[:16]}, in {folder.name}): reused, no build')
             return session_of_overlay(overlay, folder / SESSION_SAVE)
         shutil.rmtree(overlay)
         shutil.rmtree(folder / 'overlay.base', ignore_errors=True)

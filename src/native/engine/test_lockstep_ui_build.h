@@ -32,7 +32,7 @@ static void tub_describe(const uibuild_claim *c,const uint64_t a[UIBUILD_ARGS],c
         switch(c->spec[i]) {
         case 'h':case 'n':break;
         case 'k':tub_cat(out,cap,"k%u;",(unsigned)(v&0xff));break;
-        case 'I':case 'i':case 'B':case 't':case 'u':tub_cat(out,cap,"%llx;",(unsigned long long)v);break;
+        case 'I':case 'i':case 'B':case 't':case 'u':case 'K':tub_cat(out,cap,"%llx;",(unsigned long long)v);break;
         case 'b':tub_cat(out,cap,"b%u;",(unsigned)(v&0xff));break;
         case 's':case 'z':tub_cat(out,cap,"'%s';",tub_s((const char*)(uintptr_t)v));break;
         case 'F':tub_cat(out,cap,"F%08x;",(unsigned)(uint32_t)v);break;
@@ -276,18 +276,22 @@ static void test_ui_build(void) {
      const char *why=NULL;assert(uirep_event_ok(1,UIBUILD_OP_PART,tub_wire[0].data,tub_wire[0].length,&why));
      unsigned f=uirep_families;uirep_families=UIREP_FAMILY_TRAVEL;assert(!uirep_event_ok(1,UIBUILD_OP_PART,tub_wire[0].data,tub_wire[0].length,&why) && !strcmp(why,"ui_build"));uirep_families=f;
      unsigned char bad[4]={0,3,3,0};assert(!uibuild_event_ok(1,UIBUILD_OP_PART,bad,4,&why));}
-    /* Client A and client B apply the same wire: the stand-ins see the menu's contents, the token is X4's build task ID. */
-    uint64_t hashes[2];char rows_a[4096];
+    /* Client A and client B apply the same wire: the stand-ins see the menu's contents, the token is X4's build task ID.
+     * The ID is each process's own (X4's OrderIDBase map: game g8, 12 Dec 2026: 548648 on the host, 537644 on the joiner
+     * after in-place resyncs): client B's X4 answers another one; each client's money call takes its own ID and the
+     * receipt is the same (it folds that a task was made, not the ID). */
+    uint64_t hashes[2];
     for(int client=0;client<2;client++) {
+        tub_bt6_answer=client?0x5151:0x4242;
         tub_reset_counts();memset(uibuild_rx_slot,0,sizeof(uibuild_rx_slot));uibuild_frame_tick=0;
         unsigned lua[8],lua_count=0;assert(tub_apply(1,500,lua,&lua_count)==1);
         assert(tub_calls[0]==1 && !strcmp(tub_seen[0],expected) && tub_calls[1]==1 && lua_count==1 && lua[0]==1);
-        assert(!strcmp(tub_seen[1],"4242;1d4c0;"));
-        assert(strstr(tub_rows,"AddBuildTask6=16962|lua1:010203|SetBuildTaskTransferredMoney|done|"));
+        assert(!strcmp(tub_seen[1],client?"5151;1d4c0;":"4242;1d4c0;"));
+        assert(strstr(tub_rows,client?"AddBuildTask6=20817|lua1:010203|SetBuildTaskTransferredMoney|done|":"AddBuildTask6=16962|lua1:010203|SetBuildTaskTransferredMoney|done|"));
         char frame[96];assert(uibuild_frame_text(500,frame,sizeof(frame)) && strstr(frame,"UIBUILD_1:500:1:"));
-        hashes[client]=uibuild_frame_hash;if(!client) memcpy(rows_a,tub_rows,sizeof(rows_a));else assert(!strcmp(rows_a,tub_rows));
+        hashes[client]=uibuild_frame_hash;
     }
-    assert(hashes[0]==hashes[1] && hashes[0]);
+    assert(hashes[0]==hashes[1] && hashes[0]);tub_bt6_answer=0x4242;
     /* X4 answers 0 at the apply: the transferred money is skipped, the same everywhere; the receipt differs from the above. */
     tub_bt6_answer=0;tub_reset_counts();memset(uibuild_rx_slot,0,sizeof(uibuild_rx_slot));
     assert(tub_apply(1,501,NULL,NULL)==1 && tub_calls[0]==1 && !tub_calls[1] && strstr(tub_rows,"SetBuildTaskTransferredMoney skipped=depends"));

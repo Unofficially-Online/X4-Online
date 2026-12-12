@@ -145,7 +145,7 @@ static int sw_arm(uint64_t from,uint64_t to) {
     if(!world_identity_installed) {sw_stage="needs";return 0;}
     for(unsigned i=0;i<SW_SITES;i++) if(sw_state(i)!=0) {sw_stage="pins";return 0;}
     if(!sw_pins()) {sw_stage="pins";return 0;}
-    if(!sw_ring) sw_ring=VirtualAlloc(NULL,sizeof(sw_row_t)*SW_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!sw_ring) {sw_ring=VirtualAlloc(NULL,sizeof(sw_row_t)*SW_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(sw_ring);}
     if(!sw_page) sw_page=sw_alloc_page();
     if(!sw_ring || !sw_page) {sw_stage="page";return 0;}
     DWORD old,ignored;if(!VirtualProtect(sw_page,0x1000,PAGE_READWRITE,&old)) {sw_stage="page";return 0;}

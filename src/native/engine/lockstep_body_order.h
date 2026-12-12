@@ -233,7 +233,7 @@ static int border_arm(int mode) {
     if(!world_identity_installed || !created_enabled()) {border_stage="needs";return 0;}
     for(unsigned i=0;i<BORDER_CALLS;i++) if(border_call_state(i)!=0) {border_stage="site";return 0;}
     if(!border_pins_ok()) {border_stage="pins";return 0;}
-    if(!border_ring) border_ring=VirtualAlloc(NULL,sizeof(*border_ring)*BORDER_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!border_ring) {border_ring=VirtualAlloc(NULL,sizeof(*border_ring)*BORDER_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(border_ring);}
     if(!border_stubs) border_stubs=border_alloc_near(BORDER_STUB_SIZE);
     if(!border_ring || !border_stubs) {border_stage="memory";return 0;}
     if(!border_write_stubs()) {border_stage="stubs";return 0;}

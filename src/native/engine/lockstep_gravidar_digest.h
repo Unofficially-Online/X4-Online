@@ -188,6 +188,7 @@ static int gdig_arm(double rows) {
     if(rows && !gdig_table) gdig_table=VirtualAlloc(NULL,sizeof(*gdig_table)*GDIG_TABLE,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
     if(rows && !gdig_ring) gdig_ring=VirtualAlloc(NULL,sizeof(*gdig_ring)*GDIG_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
     if(rows && (!gdig_table || !gdig_ring)) return 0;
+    if(rows) {SESSION_BUFFER(gdig_table);SESSION_BUFFER(gdig_ring);}   /* gate.release */
     if(gdig_table) memset(gdig_table,0,sizeof(*gdig_table)*GDIG_TABLE);
     gdig_table_count=gdig_table_full=gdig_row_drop=0;gdig_rows=0;
     gdig_row_ticks=(unsigned)rows;gdig_armed=1;return 1;

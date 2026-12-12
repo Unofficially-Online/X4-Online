@@ -10,6 +10,14 @@ static uint64_t tcvo_original(void *e,void *l,void *s,double t) {
     (void)e;(void)l;(void)s;++tcvo_calls;tcvo_generating_seen=mpp_generating;tcvo_scope_seen=pstk_scope_slot;return (uint64_t)t+7u;
 }
 static unsigned tcvo_dialogs;static double tcvo_dialog_time;
+/* MD's start action on stand-ins: a manager whose request list end moves when the action queues one */
+static unsigned char tcvo_manager_bytes[0x200];static int tcvo_queue;
+static void *tcvo_manager(void) {return tcvo_manager_bytes;}
+static uint64_t tcvo_execute(void *a,void *st,void *f) {
+    (void)a;(void)st;(void)f;
+    if(tcvo_queue) {uintptr_t end;memcpy(&end,tcvo_manager_bytes+CVO_START_QUEUE+8u,8);end+=0x40;memcpy(tcvo_manager_bytes+CVO_START_QUEUE+8u,&end,8);}
+    return 99;
+}
 static void tcvo_dialog(void *l,void *s,double t) {(void)l;(void)s;++tcvo_dialogs;tcvo_dialog_time=t;}
 static void test_conversation_owner(void) {
     const int armed=cvo_armed,installed=cvo_installed,mpp=mpp_armed;const unsigned owner=cvo_owner,scope=pstk_scope_slot,generating=mpp_generating;
@@ -75,8 +83,56 @@ static void test_conversation_owner(void) {
      assert(cvo_wrappers[1]((void*)1,(void*)2,(void*)3,10.0)==17 && tcvo_calls==6 && cvo_unscoped==2 && !cvo_scoped && !pstk_scope_slot);
      pslots[2].player=player;}
     assert(cvo_dispatches==6 && !cvo_leave_failed);
+    /* md (header): a started event inside slot k's own frame takes the conversation for k when nobody owns it (hyperion-4:
+     * the Hyperion's chapter 2 conversation); no frame, slot 1's frame, another event or an owner already: as before */
+    {   const unsigned depth=mpp_depth,depth1=mpp_depth1;const LONG64 md=cvo_md_taken;const uint64_t issued=stats.issued;
+        stats.issued=4242;cvo_owner=0;pstk_scope_slot=0;mpp_depth=0;mpp_depth1=0;
+        assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner && cvo_md_taken==md);           /* no frame */
+        mpp_depth1=1;assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner && cvo_md_taken==md);   /* slot 1's */
+        mpp_depth1=0;pstk_scope_slot=2;mpp_depth=1;
+        assert(cvo_wrappers[1]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner && cvo_md_taken==md);           /* not a start */
+        assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && cvo_owner==2 && cvo_owner_tick==4242 && cvo_md_taken==md+1);
+        assert(cvo_owner_grace==CVO_GRACE && !cvo_owner_left_idle && cvo_may(2) && !cvo_may(1) && tcvo_scope_seen==2 && !mpp_generating);
+        cvo_owner=0;pstk_scope_slot=8;mpp_depth=1;
+        assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && cvo_owner==8 && cvo_md_taken==md+2);       /* slot 8 */
+        cvo_owner=3;pstk_scope_slot=2;
+        assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && cvo_owner==3 && cvo_md_taken==md+2);       /* owned: kept */
+        {char text[768];assert(cvo_status(text,sizeof(text))>0 && strstr(text," md="));}
+        cvo_armed=0;cvo_owner=0;assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner);cvo_armed=1;   /* not armed */
+        /* queued (header, md): X4's action queues the request inside slot k's frame, the manager's Move starts it later
+         * in no frame: the next started event takes it for k; a request of no frame or slot 1's clears the mark; a mark
+         * older than CVO_MD_PENDING ticks or an owner already: as before */
+        {   cvo_execute_fn original=cvo_start_original;void *(*manager)(void)=cvo_manager;const LONG64 queued=cvo_md_queued;
+            cvo_start_original=tcvo_execute;cvo_manager=tcvo_manager;memset(tcvo_manager_bytes,0,sizeof(tcvo_manager_bytes));cvo_md_pending=0;
+            pstk_scope_slot=2;mpp_depth=1;tcvo_queue=0;
+            assert(cvo_start_execute(NULL,NULL,NULL)==99 && !cvo_md_pending && cvo_md_queued==queued);   /* nothing queued */
+            tcvo_queue=1;assert(cvo_start_execute(NULL,NULL,NULL)==99 && cvo_md_pending==2 && cvo_md_pending_tick==4242 && cvo_md_queued==queued+1);
+            pstk_scope_slot=0;mpp_depth=0;cvo_owner=0;stats.issued=4242+CVO_MD_PENDING;
+            assert(cvo_wrappers[1]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner && cvo_md_pending==2);   /* not a start */
+            assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && cvo_owner==2 && !cvo_md_pending && cvo_md_taken==md+3);
+            assert(cvo_may(2) && !cvo_may(1));
+            cvo_owner=0;assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner);       /* used once */
+            stats.issued=5000;pstk_scope_slot=3;mpp_depth=1;assert(cvo_start_execute(NULL,NULL,NULL)==99 && cvo_md_pending==3);
+            pstk_scope_slot=0;mpp_depth=0;mpp_depth1=1;assert(cvo_start_execute(NULL,NULL,NULL)==99 && !cvo_md_pending);   /* slot 1's: clears */
+            mpp_depth1=0;assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner);
+            pstk_scope_slot=3;mpp_depth=1;assert(cvo_start_execute(NULL,NULL,NULL)==99 && cvo_md_pending==3);
+            pstk_scope_slot=0;mpp_depth=0;assert(cvo_start_execute(NULL,NULL,NULL)==99 && !cvo_md_pending);   /* no frame: clears */
+            pstk_scope_slot=3;mpp_depth=1;assert(cvo_start_execute(NULL,NULL,NULL)==99 && cvo_md_pending==3);
+            pstk_scope_slot=0;mpp_depth=0;stats.issued=5000+CVO_MD_PENDING+1;
+            assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && !cvo_owner);                  /* too old */
+            stats.issued=5001;cvo_owner=4;assert(cvo_wrappers[0]((void*)1,(void*)2,(void*)3,1.0)==8 && cvo_owner==4);   /* owned: kept */
+            cvo_owner=0;cvo_armed=0;pstk_scope_slot=2;mpp_depth=1;cvo_md_pending=0;
+            assert(cvo_start_execute(NULL,NULL,NULL)==99 && !cvo_md_pending);cvo_armed=1;                  /* not armed: X4's alone */
+            cvo_manager=NULL;assert(cvo_start_execute(NULL,NULL,NULL)==99 && !cvo_md_pending);             /* no manager */
+            {char text[768],want[64];snprintf(want,sizeof(want)," md=%lld/%lld",(long long)(md+3),(long long)(queued+4));
+             cvo_start_installed=1;assert(cvo_status(text,sizeof(text))>0 && strstr(text,want));
+             cvo_start_installed=0;assert(cvo_status(text,sizeof(text))>0 && strstr(text,"/-"));}
+            cvo_start_original=original;cvo_manager=manager;cvo_md_pending=0;tcvo_queue=0;
+        }
+        cvo_owner=0;pstk_scope_slot=0;mpp_depth=depth;mpp_depth1=depth1;stats.issued=issued;cvo_dispatches=6;cvo_inside=2;cvo_unscoped=2;cvo_scoped=0;
+    }
     /* the four slots on a private region */
-    {   static unsigned char *region;if(!region) region=VirtualAlloc(NULL,0x2bb0000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+    {   static unsigned char *region;if(!region) region=VirtualAlloc(NULL,0x2c10000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
         assert(region);
         for(unsigned i=0;i<CVO_EVENTS;i++) {
             uintptr_t slots[3]={0,(uintptr_t)region+cvo_events[i].type,(uintptr_t)region+cvo_events[i].dispatch};memcpy(region+cvo_events[i].vtable,slots,sizeof(slots));
@@ -87,6 +143,17 @@ static void test_conversation_owner(void) {
         {void **slot=cvo_slot(region,2);void *keep=*slot;*slot=(void*)tcvo_original;assert(!cvo_intact_at(region));*slot=keep;}
         cvo_owner=2;cvo_restore_at(region);assert(!cvo_installed && !cvo_owner && cvo_pins(region,(uintptr_t)region));
         {uintptr_t bad=1;memcpy(region+cvo_events[3].vtable+8,&bad,8);assert(!cvo_pins(region,(uintptr_t)region));}
+        /* MD's start action slot: pinned, swapped, intact, put back */
+        {   uintptr_t fn=(uintptr_t)region+CVO_START_FN;memcpy(region+CVO_START_VTABLE+8u*CVO_START_SLOT,&fn,8);
+            cvo_execute_fn original=cvo_start_original;
+            assert(cvo_start_pins(region,(uintptr_t)region) && !cvo_start_installed && cvo_start_intact_at(region));
+            assert(cvo_start_install_at(region) && cvo_start_installed && *cvo_start_slot(region)==(void*)cvo_start_execute && cvo_start_intact_at(region));
+            assert((uintptr_t)cvo_start_original==fn && !cvo_start_pins(region,(uintptr_t)region));
+            {void **slot=cvo_start_slot(region);void *keep=*slot;*slot=(void*)tcvo_execute;assert(!cvo_start_intact_at(region));*slot=keep;}
+            cvo_md_pending=2;cvo_start_restore_at(region);
+            assert(!cvo_start_installed && !cvo_md_pending && cvo_start_pins(region,(uintptr_t)region));
+            fn+=8;memcpy(region+CVO_START_VTABLE+8u*CVO_START_SLOT,&fn,8);assert(!cvo_start_pins(region,(uintptr_t)region));
+            cvo_start_original=original;}
     }
     {char text[768];cvo_owner=2;cvo_owner_tick=77;assert(cvo_status(text,sizeof(text))>0 && strstr(text,"armed=1") && strstr(text,"owner=2 since=77") && strstr(text,"dispatches=6"));}
     /* ends (native_gate_conversation_ends): X4 delivers the finished event as a due event, after the frame's release;
@@ -160,8 +227,9 @@ static void test_conversation_owner_native_image(const char *path) {
     assert(cvo_pins(mapped,(uintptr_t)mapped));
     assert(cvo_screen_pins(mapped,(uintptr_t)mapped));   /* the conversation branch's menu call, the holder, the dialog listener's slot */
     {unsigned char keep=X4B(mapped,CVO_MENU_CALL)[2];X4B(mapped,CVO_MENU_CALL)[2]^=1;assert(!cvo_screen_pins(mapped,(uintptr_t)mapped));X4B(mapped,CVO_MENU_CALL)[2]=keep;}
+    assert(cvo_start_pins(mapped,(uintptr_t)mapped));   /* MD's start_conversation action: Execute in its vtable's slot 3 */
     VirtualFree(mapped,0,MEM_RELEASE);
-    printf("pinned native image conversation owner verified (the four conversation events' vtables: type and dispatch; the owner's screen: the dialog listener's slot, the menu call)\n");
+    printf("pinned native image conversation owner verified (the four conversation events' vtables: type and dispatch; the owner's screen: the dialog listener's slot, the menu call; MD's start action)\n");
 }
 
 /* lockstep_conversation_cancel.h: a menu open's cancel of the conversation of now, decided from its owner and this

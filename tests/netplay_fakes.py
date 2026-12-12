@@ -51,6 +51,8 @@ class FakeMaster:
         self.says_caps = says_caps   # a master since 11 Dec: the create answer's file_caps (False: before it)
         self.games = {}
         self.calls = []
+        self.retakes = True   # a master since lobbyfix-3 (12 Dec): a launcher's join retakes the slot its earlier join holds
+        self.retaken = []
         self.lock = threading.Lock()
 
     def module(self):
@@ -156,12 +158,20 @@ class FakeMaster:
                 return answer
         raise MasterError('unknown', 'no game has this code', 404)
 
-    def api_join(self, game_id, release, code=None, name_key=None, name=''):
+    def api_join(self, game_id, release, code=None, name_key=None, name='', launcher='', beat_s=None):
         game = self.games.get(game_id)
         if game is None:
             raise MasterError('unknown', 'no such game', 404)
         if release != game['release']:
             raise MasterError('incompatible', 'another release', 409)
+        launchers = game.setdefault('launchers', {})   # ticket -> launcher id (a master since lobbyfix-3)
+        if launcher and self.retakes and game['state'] == 'lobby':   # its own earlier join that died half-way: dropped
+            for old, held in list(launchers.items()):
+                if held == launcher and old in game['tickets']:
+                    slot = game['tickets'].pop(old)
+                    launchers.pop(old)
+                    game['players'] = [row for row in game['players'] if row['host'] or row['slot'] != slot]
+                    self.retaken.append(slot)
         free = self.free_slots(game)
         if not free:
             raise MasterError('full', 'the game is full', 409)
@@ -171,6 +181,8 @@ class FakeMaster:
             slot = next((k for k in free if keys and not keys.get(k) and not self.older), free[0])
         ticket = secrets.token_hex(16)
         game['tickets'][ticket] = slot
+        if launcher:
+            launchers[ticket] = launcher
         game['players'].append({'slot': slot, 'ready': False, 'host': False, **({'name': name} if name and self.slots else {})})
         game['stamp'] += 1
         files = {name: {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} for name, data in game['files'].items()}
@@ -428,18 +440,35 @@ def session_dict(players, save_sha, save_path):
             'player_sector': 'cluster_14_sector001_macro', 'fixture': ['1' * 16] * 12, 'hulls': {}, 'slots': {}}
 
 
+SETUP_MD = b'<mdscript name="Setup"/>\n'
+
+
+def overlay_core(overlay, players, dll, md=SETUP_MD):
+    """The files every built overlay has whatever its session (build_play_overlay.py from one kit gives them the same
+    bytes on every PC): the gate DLL, an md file, the probe, the config, ui.xml.files (extension.verify_overlay needs the
+    last two). The host's fakes and the joiner's fake build both write them, as the real builder does."""
+    overlay = Path(overlay)
+    for sub in ('md', 'ui', 'native'):
+        (overlay / sub).mkdir(parents=True, exist_ok=True)
+    (overlay / 'native' / 'x4lan_gate_64.dll').write_bytes(dll)
+    (overlay / 'md' / 'setup.xml').write_bytes(md)
+    (overlay / 'ui' / 'native_gate_probe.lua').write_text('-- the probe\n')
+    (overlay / 'ui' / 'config.lua.append').write_text(f'X4LAN_CONFIG.native_gate_clients = @X4LANE_CLIENTS@\n-- {players}\n')
+    (overlay / 'ui.xml.files').write_text('ui/native_gate_probe.lua\n')
+
+
 def make_session(folder, players=2, dll=b'MZ-gate', save=b'SAVE-1', open_slots=()):
     """A session as netkit.SessionFiles: an overlay folder with a valid recipe, the save, the gate DLL."""
     folder = Path(folder)
     overlay = folder / 'overlay'
-    (overlay / 'native').mkdir(parents=True)
-    (overlay / 'native' / 'x4lan_gate_64.dll').write_bytes(dll)
+    overlay_core(overlay, players, dll)
     save_path = folder / 'session-save.xml.gz'
     save_path.write_bytes(save)
     save_sha = hashlib.sha256(save).hexdigest()
     dll_sha = hashlib.sha256(dll).hexdigest()
     recipe = recipe_for(players, save_sha, dll_sha, session_dict(players, save_sha, save_path.resolve()), open_slots)
-    (overlay / 'play-recipe.json').write_text(json.dumps(recipe))
+    (overlay / 'play-recipe.json').write_text(json.dumps(recipe, sort_keys=True))
+    overlay_manifest(overlay)   # a built overlay has its manifest (the joiner's prepared-game check reads it)
     return netkit.SessionFiles(overlay=overlay, snapshot=save_path, recipe=recipe, players=players, sha256=save_sha)
 
 
@@ -459,7 +488,7 @@ def overlay_manifest(overlay):
     (overlay / 'x4lane-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
-def host_session(kit_root, players=2, open_slots=(), seed=276944566, md=b'<mdscript name="Setup"/>\n',
+def host_session(kit_root, players=2, open_slots=(), seed=276944566, md=SETUP_MD,
                  work_path=None, extra=None, base_start=None, story=False, built=True):
     """A host session as x4ls new-session leaves it in a kit's sessions/ (netkit.cached_session takes it): session.json
     (no fixture), the save, spec.json, the overlay (an md file, the probe, the config, the gate DLL of the kit, the
@@ -473,16 +502,10 @@ def host_session(kit_root, players=2, open_slots=(), seed=276944566, md=b'<mdscr
     key = netkit.host_session_key(kit, players, netkit.HOST_SESSION_MODE, base_start, open_slots)
     folder = kit.sessions / key
     overlay = folder / 'overlay'
-    for sub in ('md', 'ui', 'native'):
-        (overlay / sub).mkdir(parents=True, exist_ok=True)
+    overlay_core(overlay, players, Path(kit.gate_dll).read_bytes(), md)
     save = session_save(players, seed)
     (folder / 'session-save.xml.gz').write_bytes(save)
     save_sha = hashlib.sha256(save).hexdigest()
-    shutil.copyfile(kit.gate_dll, overlay / 'native' / 'x4lan_gate_64.dll')
-    (overlay / 'md' / 'setup.xml').write_bytes(md)
-    (overlay / 'ui' / 'native_gate_probe.lua').write_text('-- the probe\n')
-    (overlay / 'ui' / 'config.lua.append').write_text(f'X4LAN_CONFIG.native_gate_clients = @X4LANE_CLIENTS@\n-- {players}\n')
-    (overlay / 'ui.xml.files').write_text('ui/native_gate_probe.lua\n')
     slots = {str(k): {'gamestart': base_start, 'story': None, 'plots': [{'id': 'story', 'copy': f'GS_Copy_P{k}'}]}
              for k in range(2, players + 1)} if story else {}
     hulls = {k: f'{0x100 + int(k):016x}' for k in slots}
@@ -527,10 +550,14 @@ def fake_build(calls):
         players = int(command[command.index('--players') + 1])
         opened = [int(slot) for slot in command[command.index('--open') + 1].split(',')] if '--open' in command else []
         out.mkdir(parents=True)
-        recipe = recipe_for(players, netkit.sha256_file(save), netkit.sha256_file(dll), open_slots=opened)
+        # as build_play_overlay.py: the same bytes from the same recipe (the gate DLL in native/, the recipe, the manifest)
+        session = json.loads(Path(command[command.index('--session') + 1]).read_text()) if '--session' in command else None
+        recipe = recipe_for(players, netkit.sha256_file(save), netkit.sha256_file(dll), session, open_slots=opened)
         if '--rejoin' in command and command[command.index('--rejoin') + 1]:   # a join game (a slot is a slot)
             recipe['rejoin'] = [int(slot) for slot in command[command.index('--rejoin') + 1].split(',')]
-        (out / 'play-recipe.json').write_text(json.dumps(recipe))
+        overlay_core(out, players, dll.read_bytes())
+        (out / 'play-recipe.json').write_text(json.dumps(recipe, sort_keys=True))
+        overlay_manifest(out)
         return types.SimpleNamespace(returncode=0, stdout='play overlay: ' + str(out), stderr='')
     return run
 
@@ -576,7 +603,9 @@ class FakeBackend(netplay.Backend):
         progress(1.0)
         return self.host_files
 
-    def install_session(self, files, progress):
+    def install_session(self, files, progress, check=None):
+        if check is not None:   # as the lobby's backend: a cancelled job changes nothing of X4 (lobbyfix-1)
+            check()
         self.installed.append(files)
         progress(1.0)
 

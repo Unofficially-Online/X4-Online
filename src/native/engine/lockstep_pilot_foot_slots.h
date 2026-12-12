@@ -126,6 +126,21 @@ static unsigned char pfslot_site_patched[5];
 static uint64_t pfslot_update_tick;
 static const char *pfslot_stage="off",*pfslot_why="-";
 static volatile LONG64 pfslot_hook_calls,pfslot_late,pfslot_getups_claimed,pfslot_dying_skips;
+/* Before the window: X4's own player's walk without this client's input (12 Dec 2026, the owner's game of 0.26.5.6-rc1, two PCs,
+ * three splits in one evening; rounds 1 and 2 at 554 and 360). A save or a resync that starts slot 1 STANDING (lockstep_pilot_foot.h
+ * pfoot_walking_start, take+1) loads X4's own player walking, with its FirstPersonController, on every client. From the first step
+ * to the window's start (pilot_start, 40 in a session; slot 1's walking records apply from there) X4's walking update ran at
+ * 9fe604 every step on the walking bank as this client's own input handlers left it: the joiner, whose screen showed X4's own
+ * player (slot 1) until its presentation began, moved the mouse and turned slot 1's head on the joiner only. Measured (the
+ * PILOT_INPUTS foot_fpc rows from tick 44, the first row): the FPC's position, its look and move fields and its transforms equal
+ * on both PCs, its head pose (+0x20..+0x5f) apart by 0.69 degrees of heading and 41.8 of pitch, constant through every replayed
+ * turn after; round 2 by 3.7 rad of heading (FOOT_AVATAR_AT yaw at the first avatar step: host -2.2872, joiner 1.44998). Every
+ * walk from there went in another direction on each PC: 2 mm, 1.2 cm, 5.5 cm apart, then a doorway crossed two steps apart
+ * (event_object_changed_room at 553 on one PC, 555 and four more back and forth on the other), MD's room listeners, the runtime
+ * IDs. Here: the call at 9fe604 is ours from the session's first pass (not from take), and below pilot_start the canonical bank is
+ * put to its start state (d7d6c0's half: zero, the double-tap clock -1.0, this client's own context bytes kept) right before X4's
+ * update: no input on any client, as slot 1's records give none before the window. early= in the status counts those updates. */
+static volatile LONG64 pfslot_early;
 static void vsc_fpc_rescene(unsigned char *fpc);   /* lockstep_view_scenes.h: an FPC's character into its zone's scene */
 static int rc_read_original(unsigned rva,unsigned char *copy,unsigned size);   /* lockstep_region_camera.h: its patches as X4's */
 static const struct {unsigned rva,size;const char *sha;} pfslot_pin_table[]={
@@ -891,7 +906,10 @@ static void pfslot_update_walkers(void) {
 }
 /* The call at 9fe604: X4's update of the singleton's FPC, then every walking slot's in its scope. */
 static void pfslot_update(void *fpc) {
-    if(pslot_frame_thread() && !pstk_scope_slot) vsc_fpc_rescene(fpc);   /* X4's own FPC: its character in its zone's scene */
+    if(pslot_frame_thread() && !pstk_scope_slot) {
+        vsc_fpc_rescene(fpc);   /* X4's own FPC: its character in its zone's scene */
+        if(stats.issued<pilot_start) {pfslot_bank_start(X4B(pnat_base,PFOOT_ACTIVE)[0]);InterlockedIncrement64(&pfslot_early);}   /* before the window */
+    }
     pfslot_fn.update(fpc);
     InterlockedIncrement64(&pfslot_hook_calls);
     if(!pslot_frame_thread() || pstk_scope_slot) {pfslot_async("slot_update_outside_frame");return;}
@@ -960,11 +978,13 @@ static int pfslot_pass(uint64_t tick) {
         for(unsigned k=2;k<=PILOT_SLOTS;k++) pfslots[k].walking=0;   /* the release takes their seats' pointers (pslot_release) */
         pfslot_stage="released";return 1;
     }
-    if(tick<take || tick>pilot_stop) return 1;
-    if(!pfslot_hook_installed) {
+    if(tick>pilot_stop) return 1;
+    if(!pfslot_hook_installed) {   /* from the session's first pass: X4's own walk before the window takes no input (above) */
         if(!pfslot_hook_install()) return pfslot_fail("slot_hook_install");
-        pfslot_update_tick=tick?tick-1:0;pfslot_stage="live";
+        pfslot_update_tick=tick?tick-1:0;pfslot_stage=tick<take?"early":"live";
     } else if(memcmp(X4B(pnat_base,PFSLOT_CALL_SITE),pfslot_site_patched,5)) return pfslot_fail("slot_hook_lost");
+    if(tick<take) return 1;
+    if(!strcmp(pfslot_stage,"early")) pfslot_stage="live";
     for(unsigned k=2;k<=PILOT_SLOTS;k++) if(pfslots[k].reseat && !pfslot_reseat(k)) return 0;   /* a sit-down in another ship */
     if(!pfslot_undocked()) return 0;   /* a docked slot whose ship is free again: its controls */
     if(!pfslot_any_walking()) return 1;
@@ -1126,8 +1146,8 @@ static int pchair_status(char *out,size_t capacity) {
     return n>0 && (size_t)n<capacity?n:0;
 }
 static int pfslot_status(char *out,size_t capacity) {
-    int n=snprintf(out,capacity," foot_slots=%s foot_slots_why=%s foot_slots_hook=%d/%lld/%lld claimed=%lld dying_skips=%lld stand_seed=%lld/%lld/%lld/%d/%d seat_clicks=%lld walk_keys=%lld",pfslot_stage,pfslot_why,
-        pfslot_hook_installed,(long long)pfslot_hook_calls,(long long)pfslot_late,(long long)pfslot_getups_claimed,(long long)pfslot_dying_skips,
+    int n=snprintf(out,capacity," foot_slots=%s foot_slots_why=%s foot_slots_hook=%d/%lld/%lld claimed=%lld dying_skips=%lld early=%lld stand_seed=%lld/%lld/%lld/%d/%d seat_clicks=%lld walk_keys=%lld",pfslot_stage,pfslot_why,
+        pfslot_hook_installed,(long long)pfslot_hook_calls,(long long)pfslot_late,(long long)pfslot_getups_claimed,(long long)pfslot_dying_skips,(long long)pfslot_early,
         (long long)pfslot_seeded,(long long)pfslot_unseeded,(long long)pfslot_settled,pfslot_settle_on,pfslot_seed_on,(long long)pfslot_seat_clicks,(long long)pfslot_walk_keys);
     {   unsigned docked=0;   /* docked seats (mask) / takes after an undocking / sit-downs and get-ups in a docked ship */
         for(unsigned k=2;k<=PILOT_SLOTS;k++) if(pslots[k].seated && pslots[k].docked) docked|=1u<<(k-1);

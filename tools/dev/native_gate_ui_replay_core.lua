@@ -436,7 +436,6 @@ K.SPREAD={
 K.SPREAD_SWITCHES={'clearOtherOrders','priorityOrderMode','componentSlot'}
 K.SPREAD_COST=12      -- calls of one ship's order at most: Assign's reset, CreateOrder, 7 parameters, EnableOrder, AdjustOrder (+1)
 K.SPREAD_MAX=4096     -- ship orders one client may have waiting
-K.SPREAD_TELL=20      -- a batch this large takes a few seconds: one quiet line
 -- The calls one unit can make: a removal is one per order the ship has and up to six more; collecting deployables a parameter
 -- per deployable; every other order at most K.SPREAD_COST.
 function K.spread_cost(menu,name,C,ship,...)
@@ -450,7 +449,6 @@ function K.spread_cost(menu,name,C,ship,...)
  end
  return K.SPREAD_COST
 end
-function K.spread_text(n) return 'Multiplayer: giving '..n..' orders ...' end
 -- The interact menu's entries whose loop over the selected ships makes its calls itself (no order entry between): the
 -- target's part runs as the click (the entry with no selection), each selected ship's part is a unit, X4's own loop body
 -- (menu_interactmenu.lua). when(...): the entry's arguments that loop over the selection.
@@ -2587,9 +2585,9 @@ function K.session(p)
  -- replays is the stream it sends. A unit keeps the interact menu's order switches of its click (the menu forgets them at
  -- its close). Assign's own loop resets each ship's order loop before its order (buttonAssignCommander); a waiting Assign
  -- unit repeats that reset, as the click's reset found the queue full for a large selection (its refusal says nothing).
- -- At most K.SPREAD_MAX waiting units; a batch of K.SPREAD_TELL or more says one quiet line. Every slot. Row
+ -- At most K.SPREAD_MAX waiting units; a batch of any size says nothing on screen (the owner, 12 Dec: no popup). Every slot. Row
  -- UI_REPLAY_SPREAD when the last of a batch went.
- local spread,spread_sent,spread_told,quiet_resets={},0,false,false
+ local spread,spread_sent,quiet_resets={},0,false
  local function send_room(cost)
   local ok,queued=pcall(function() return tonumber(gate.ui_replay_status():match(' queued=(%d+)')) end)
   queued=ok and queued or 0
@@ -2685,10 +2683,6 @@ function K.session(p)
  function S.spread_waiting() return #spread end
  function S.spread_orders(tick)
   if #spread==0 then return end
-  if not spread_told and spread_sent+#spread>=K.SPREAD_TELL and p.notify then
-   spread_told=true
-   pcall(p.notify,K.spread_text(spread_sent+#spread))
-  end
   while #spread>0 and send_room(spread[1].cost) do
    if p.present and (p.own_slot or 1)>=2 and not p.present(true) then return end
    local unit=table.remove(spread,1)
@@ -2699,7 +2693,7 @@ function K.session(p)
    spread_sent=spread_sent+1
    if not ok then log('UI_REPLAY_SPREAD tick='..tick..' error='..tostring(why)) end
   end
-  if #spread==0 then log('UI_REPLAY_SPREAD tick='..tick..' ships='..spread_sent);spread_sent,spread_told=0,false end
+  if #spread==0 then log('UI_REPLAY_SPREAD tick='..tick..' ships='..spread_sent);spread_sent=0 end
  end
  -- A refused call of the queue op while an Assign batch waits: the click's own loop reset of a ship whose unit repeats it.
  function S.spread_quiet(what,why)
@@ -3218,7 +3212,7 @@ end
 -- A canonical op is the probe's own call, not a person's click: a test fixture that every client's plan holds at the same
 -- tick (MD runs it on every client alike, nothing is captured).
 K.ONE_CLIENT={contain_destroy=true,contain_named=true}   -- the probe's own call like a canonical op, in one client's plan alone (a deliberate difference)
-K.CANONICAL={asteroid_find=true,sector_warp=true,cover_look=true,cover_blow=true,cover_trigger=true,panel_look=true,refit_why=true,dock_approach=true,dock_warp=true,station_blueprints=true,mis_fixture=true,mt_offer=true,gm_limit=true,slot_kill=true,slot_airlock=true,launch_stock=true,hold_stock=true,hull_set=true,marines_stock=true,abandon=true,dock_kit=true,wallet=true,probe_far=true,groups_look=true,escort_look=true,escort_front=true,inv_seed=true,inv_look=true,inv_join_state=true,inv_join_give=true,transporter_find=true,tide=true}
+K.CANONICAL={hyp_bot=true,asteroid_find=true,sector_warp=true,cover_look=true,cover_blow=true,cover_trigger=true,panel_look=true,refit_why=true,dock_approach=true,dock_warp=true,station_blueprints=true,mis_fixture=true,mt_offer=true,gm_limit=true,slot_kill=true,slot_airlock=true,launch_stock=true,hold_stock=true,hull_set=true,marines_stock=true,abandon=true,dock_kit=true,wallet=true,probe_far=true,groups_look=true,escort_look=true,escort_front=true,inv_seed=true,inv_look=true,inv_join_state=true,inv_join_give=true,transporter_find=true,tide=true}
 K.CANONICAL.sb_kit=true   -- the station build test's fixture (K.SB_OPS)
 K.CANONICAL.own_slot=true   -- own companies: a test fleet ship becomes the company of a slot's ship (MD OwnLike)
 -- the mission sweep's and the mission bot's ops (tools/dev/mission_sweep.py, native_gate_mission_bot.lua)
@@ -4979,6 +4973,93 @@ function K.goto_ship(tools,slot)
  return 'goto_ship result='..(ok and went==digits and 'sent' or ok and 'other' or 'error')..' ship='..digits..' to='..tostring(went)..
   ' row='..tostring(row)..' listed='..#listed..(ok and '' or ' why='..tostring(why):sub(1,80))
 end
+-- Test only (hyperion-5, scoped: this client's own player): {tick,'hyp_claim'}: one step of a person's way into the ship
+-- that one of this client's missions says to claim (an objective target that is a room of a ship, e.g. the
+-- Hyperion story's "claim" on a ship's control room). Aboard it: 'result=aboard'. Else, as a person does it: the ship
+-- (or the station it is docked at) as the autopilot's target until within the dock request's range, then the docking
+-- by the ship computer (MD AiDock, as ai_dock); docked and seated: get up (0x115); on foot: the transporter target that
+-- lies on that ship (TransportPlayerToTarget). One row per call names the step.
+K.HYPC={}
+K.HYPC_RANGE=8500   -- metres: the dock requests start this close (K.AI_DOCK_RANGE); between them the autopilot flies closer
+function K.hyp_claim(tools)
+ for _,line in ipairs({'UniverseID GetContextByClass(UniverseID,const char*,bool);','UniverseID GetPlayerID(void);',
+   'const char* GetComponentClass(UniverseID componentid);','bool IsComponentClass(UniverseID componentid, const char* classname);'}) do
+  pcall(ffi.cdef,line)
+ end
+ local env,C=tools.env,ffi.C
+ local function plain(v) return (tostring(v):gsub('ULL$','')) end
+ local function id(v) return ffi.new('UniverseID',env.ConvertStringTo64Bit(plain(v))) end
+ local hyp
+ for i=1,tonumber(env.GetNumMissions()) or 0 do
+  local d={env.GetMissionDetails(i)}
+  for index=0,3 do
+   local ok,target=pcall(function() return tools.C.GetMissionIDObjectiveTarget(env.ConvertStringTo64Bit(tostring(d[1])),index) end)
+   if ok and plain(target)~='0' and not hyp then
+    local t=id(target)
+    -- a room of a ship only (the claim objective's control room); a ship itself is a 'fly to' target
+    if not C.IsComponentClass(t,'ship') and not C.IsComponentClass(t,'npc') then
+     local s=C.GetContextByClass(t,'ship',false)
+     if tonumber(s)~=0 then hyp=s end
+    end
+   end
+  end
+ end
+ if not hyp then return 'hyp_claim result=no_target' end
+ local player=C.GetPlayerID()
+ local aboard=C.GetContextByClass(player,'ship',false)
+ if plain(aboard)==plain(hyp) then return 'hyp_claim result=aboard ship='..plain(hyp) end
+ local hyp_lua=env.ConvertStringToLuaID(plain(hyp))
+ local docked_hyp=env.GetComponentData(hyp_lua,'isdocked') and true or false
+ local dest=hyp
+ if docked_hyp then local st=C.GetContextByClass(hyp,'station',false);if tonumber(st)~=0 then dest=st end end
+ local dest_lua=env.ConvertStringToLuaID(plain(dest))
+ local own=K.ship_digits(tools,tools.own_slot)
+ local own_lua=env.ConvertStringToLuaID(own)
+ local docked=env.GetComponentData(own_lua,'isdocked') and true or false
+ local head='hyp_claim ship='..plain(hyp)..' docked_at_station='..tostring(docked_hyp)..' dest='..plain(dest)..' own='..own..' aboard='..plain(aboard)
+ if docked then
+  if tonumber(C.GetContextByClass(player,'cockpit',false))~=0 then
+   return head..' result=get_up '..tostring(tools.gate.pilot_stock_inject('action',0x115,0))
+  end
+  local targets=tools.transport_targets()
+  local pick,seen=nil,{}
+  for _,t in ipairs(targets) do
+   local on=plain(t.component)==plain(hyp) or plain(C.GetContextByClass(t.component,'ship',false))==plain(hyp)
+   seen[#seen+1]=t.class..':'..t.name..(on and '*' or '')
+   if on and (not pick or (t.name:find('ridge',1,true) or t.name:find('ontrol',1,true))) then pick=t end
+  end
+  if not pick then return head..' result=no_transport seen='..table.concat(seen,',') end
+  local slot=ffi.new('UIComponentSlot');slot.component=pick.component;slot.connection=pick.connection
+  C.TransportPlayerToTarget(slot)
+  return head..' result=transport to='..pick.class..':'..pick.name
+ end
+ local p,q=C.GetObjectPositionInSector(id(own)),C.GetObjectPositionInSector(dest)
+ local same=tostring(env.GetComponentData(own_lua,'sectorid'))==tostring(env.GetComponentData(dest_lua,'sectorid'))
+ local distance=same and math.floor(math.sqrt((q.x-p.x)^2+(q.y-p.y)^2+(q.z-p.z)^2)) or -1
+ local S=K.HYPC
+ S.calls=(S.calls or 0)+1
+ if distance<0 or distance>K.HYPC_RANGE then
+  if not S.ap or S.calls-S.ap>=10 then S.ap=S.calls;env.StartAutoPilot(dest_lua);return head..' result=autopilot distance='..distance end
+  return head..' result=flying distance='..distance
+ end
+ if tools.assigned_dock and tools.assigned_dock() then return head..' result=ai_docking distance='..distance..' dock='..tostring(tools.assigned_dock()) end
+ if not S.asked or S.calls-S.asked>=20 then
+  pcall(env.StopAutoPilot)
+  S.asked=S.calls;S.asks=(S.asks or 0)+1
+  -- odd asks: a person's "Request docking" (RequestDockAt), granted: the autopilot with the docking computer lands;
+  -- even asks: the ship computer's docking (MD AiDock)
+  if S.asks%2==1 then
+   local ok,granted=pcall(function() return tools.C.RequestDockAt(id(dest),false) end)
+   if ok and granted then env.StartAutoPilot(dest_lua) end
+   return head..' result=dock_request asks='..S.asks..' granted='..tostring(ok and granted)..' distance='..distance
+  end
+  env.SignalObject(tools.galaxy_lua(),'x4lan_ai_dock',dest_lua)
+  return head..' result=dock_asked asks='..S.asks..' distance='..distance
+ end
+ -- not granted from here: closer by the autopilot between the asks
+ if S.calls-S.asked==5 then env.StartAutoPilot(dest_lua);return head..' result=closer distance='..distance end
+ return head..' result=wait distance='..distance
+end
 -- A ship of a test op: a slot's own ship (its number), or 'elev:K', the ship the fixture elev_ship made for slot K
 -- (tools.elev_ships, kept by the probe from MD ElevShip's answer). Its ID in decimal.
 function K.ship_digits(tools,key)
@@ -6133,6 +6214,7 @@ function K.script(plan,start,tools)
   -- Test only (scoped: this client's own player): {tick,'goto_ship',SLOT}: the docked menu's "Go to Ship" onto slot SLOT's
   -- ship docked at the same station (K.goto_ship): opens the menu, a later call picks the row ('result=sent').
   elseif op=='goto_ship' then call=function() return K.goto_ship(tools,e[3]) end
+  elseif op=='hyp_claim' then call=function() return K.hyp_claim(tools) end
   -- The elevator tests (lockstep_ui_compslot.h, header "parts"). {tick,'elev_ship',SLOT,SAVED,MACRO}: canonical (every
   -- client's plan at the same tick): MD ElevShip makes a ship of MACRO for the player faction docked at the station SAVED;
   -- the probe keeps its ID as 'elev:SLOT' (K.ship_digits). {tick,'part_find',SHIP[,CONNECTION]} / {tick,'part_look',SHIP}:
@@ -8072,6 +8154,28 @@ function K.script(plan,start,tools)
     local colours=menu.holomapcolor or {}
     return 'list='..(okl and rgb(listcolour) or '?')..' info='..(oko and rgb(infocolour) or '?')..' player='..rgb(colours.playercolor)..
       ' friend='..rgb(colours.friendcolor)..' mission='..rgb(colours.missioncolor) end
+  -- Test only (the Hyperion story walk, hyperion-4): {tick,'hyp_bot',SLOT} (canonical, MD HypBot): reads the story's
+  -- state and moves SLOT's ship to where its next stage happens (a trigger sector, the gate to scan, the Hyperion);
+  -- one row HYP_BOT per client with the stage and the story's cue states (equal on every client = in step).
+  elseif op=='hyp_bot' then call=function()
+    tools.env.AddUITriggeredEvent('X4LAN_UiReplay','HypBot',{ship=tools.slot_lua(e[3]),slot=e[3]});return 'lua' end
+  -- Test only: {tick,'mis_talk'}: Comm on the first person among the objective targets of this client's missions
+  -- (a person's 'talk to' objective: the interact menu's Comm, StartConversationFromMenu).
+  elseif op=='mis_talk' then call=function()
+    for i=1,tonumber(tools.env.GetNumMissions()) or 0 do
+     local d={tools.env.GetMissionDetails(i)}
+     for index=0,3 do
+      local ok,target=pcall(function() return tools.C.GetMissionIDObjectiveTarget(tools.env.ConvertStringTo64Bit(tostring(d[1])),index) end)
+      local id=ok and (tostring(target):gsub('ULL$','')) or '0'
+      if id~='0' then
+       local ok3,class=pcall(function() return ffi.string(tools.C.GetComponentClass(tools.env.ConvertStringTo64Bit(id))) end)
+       if ok3 and (class=='npc' or class=='computer') then
+        tools.env.StartConversationFromMenu('default',tools.env.ConvertStringToLuaID(id));return 'talk id='..id..' class='..class
+       end
+      end
+     end
+    end
+    return 'no_person' end
   elseif op=='comm' then call=function() return tools.env.StartConversationFromMenu('default',tools.slot_lua(e[3])) end
   -- Missions and conversations (lockstep_ui_missions.h). mis_fixture: the test offer (MD native_gate_ui_replay.xml), canonical;
   -- the rest as the briefing menu, the map's mission list and the dialog call the stock entries.
@@ -8797,6 +8901,24 @@ T.SUBJECT={AddTradeToShipQueue=2,TransferPlayerMoneyTo=2,TransferMoneyToPlayer=2
 T.SIGNALS={docked_player_trade_added=true}
 T.BUY,T.SELL,T.MISSION,T.EXCHANGE=1,2,4,8
 T.STATUS_TICKS=120
+-- The account calls of the stock menus (the station overview's account node, the map's Account Management, the player
+-- information's Account Management: SetMaxBudget, SetMinBudget, then TransferPlayerMoneyTo or TransferMoneyToPlayer). A
+-- money transfer of this client's own player that was refused (at the click: not sent; at the apply: skipped on every
+-- client) says so on this client's screen (a report of 11 Dec 2026: player 2 could not transfer money to a station;
+-- the logs held no refusal, and a refusal would have been a log row only). At most every T.MONEY_NOTICE_TICKS ticks.
+T.MONEY={TransferPlayerMoneyTo=true,TransferMoneyToPlayer=true,SetMinBudget=true,SetMaxBudget=true}
+T.MONEY_NOTICE_TICKS=90
+function T.money_refusal(why)
+ why=tostring(why)
+ if why:find('no_ship',1,true) or why:find('no_faction',1,true) then
+  return 'Multiplayer: the money transfer did not happen - your player has no ship in the session to pay from right now.'
+ end
+ if why:find('not_owner',1,true) or why:find('slot_ship',1,true) then
+  return 'Multiplayer: the money transfer did not happen - that account is not your faction\'s.'
+ end
+ if why:find('gone',1,true) then return 'Multiplayer: the money transfer did not happen - that station is gone.' end
+ return 'Multiplayer: the money transfer could not be sent ('..why..') - nothing happened.'
+end
 T.SCRIPT_OPS={trade_to_ship=true,trade_from_ship=true,trade_loop=true,trade_buy=true,trade_sell=true,trade_price=true,trade_budget=true,trade_look=true,
  trade_exchange=true,exchange_look=true,exchange_vcargo=true}
 local function trade_hex(b) return string.format('%02x',b) end
@@ -8902,11 +9024,21 @@ function T.attach(S,p,refuse)
  -- the answers. The SignalObject wrapper sits on the events family's (or the stock function) and takes the trade signal only.
  local events=math.floor(p.mask/K.FAMILY.events)%2==1
  local signal_prev=events and env.SignalObject or stock.SignalObject
+ -- A refused money call of this client's own player: its info line (T.money_refusal), throttled.
+ local money_told
+ function R.tell_money(name,why,tick)
+  if not T.MONEY[name] or not p.notify then return end
+  tick=tonumber(tick or S.tick) or 0
+  if money_told and tick-money_told<T.MONEY_NOTICE_TICKS then return end
+  money_told=tick
+  R.money_told=(R.money_told or 0)+1
+  pcall(p.notify,T.money_refusal(why))
+ end
  local function capture(id,name,args,n)
   local hex,why=K.encode_call(args,n,S.ctx)
-  if not hex then R.refused=R.refused+1;return refuse(name,why) end
+  if not hex then R.refused=R.refused+1;R.tell_money(name,why);return refuse(name,why) end
   if gate.ui_replay_push(T.OP_LUA,trade_hex(id)..hex)==1 then S.captured=S.captured+1;R.captured=R.captured+1
-  else R.refused=R.refused+1;log('UI_REPLAY_REFUSED what='..name..' why=native') end   -- UI_REPLAY_REFUSED_NATIVE says why
+  else R.refused=R.refused+1;R.tell_money(name,'native');log('UI_REPLAY_REFUSED what='..name..' why=native') end   -- UI_REPLAY_REFUSED_NATIVE says why
  end
  for id,name in ipairs(T.GLOBALS) do
   if stock[name] then
@@ -9005,6 +9137,16 @@ function T.attach(S,p,refuse)
   if ok and T.DUE_CALLS[name] then T.due_refresh(env,log,slot,tick) end   -- the credit display (T.due_refresh)
   if ok then R.applied=R.applied+1 else R.skipped=R.skipped+1 end
   return ok,ok and name..(scope==1 and ' scope' or '') or tostring(result)
+ end
+ -- A money call of this client's own player skipped at its apply (on every client alike): said on this client's screen.
+ local run_call=R.run
+ function R.run(slot,op,hex,tick)
+  local ok,what=run_call(slot,op,hex,tick)
+  if not ok and op==T.OP_LUA and slot==(p.own_slot or 1) then
+   local name=T.GLOBALS[tonumber(hex:sub(1,2),16) or 0]
+   if name then R.tell_money(name,what,tick) end
+  end
+  return ok,what
  end
  -- Test fixture (native_gate_ui_trade_fund, credits): every slot faction that is not `player` gets this much once, at the
  -- fleet tick, on every client (the stock AddPlayerMoney in that slot's faction scope), so factions mode has money to spend.

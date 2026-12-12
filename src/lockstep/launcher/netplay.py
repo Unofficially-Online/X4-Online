@@ -642,6 +642,7 @@ class FlowConfig:
     # The round after a restart after a desync (rejoin.py, netlobby.run): what the old session's job left (its game's
     # code, token, id and secret, the players' names); None in a first round.
     rejoin: dict | None = None
+    lane: int = 0                 # this launcher's lane (x4ls lobby --lane): its launcher id is the lane's (Flow.launcher_id)
     # Hosting with the master: the game runs through the server's relay, no port mapping on the router is tried and no
     # reachability probe (x4ls lobby/host --relay-only, or RELAY_ONLY_ENV=1: relay_only). 10 Dec: a host who wanted no
     # router change took a drop-in slot only to get this.
@@ -774,11 +775,34 @@ class Job:
     def cancel(self):
         self.cancelled.set()
 
+    def on_stall(self, action):
+        """Run action at once when the stall limit lets this job go (Flow.stalled): its thread may hang for good, so
+        what must not wait for its cleanups (leaving the master's game: the slot and the heartbeat) runs from there."""
+        self.stall_actions = [*getattr(self, 'stall_actions', ()), action]
+
+    def released(self):
+        for action in getattr(self, 'stall_actions', ()):
+            try:
+                action()
+            except Exception as error:   # noqa: BLE001 - every action runs
+                self.flow.log(f'netplay: release after the stall failed: {error}')
+
     def current(self):
         return self.flow.job is self and not self.cancelled.is_set()
 
     def check(self):
         if self.cancelled.is_set():
+            raise Cancelled()
+
+    def wanted(self):
+        """Before X4 is closed, restarted or given a session (backend.install_session's check): a cancelled job ends
+        here, with one line, and X4 stays as it is (lobbyfix-1, 11 Dec: the owner's Continue, cancelled within 4 s, had
+        its preparation run on for 30 s and then closed X4 for the session's restart)."""
+        if self.cancelled.is_set():
+            if not getattr(self, 'said_cancelled', False):
+                self.said_cancelled = True
+                self.flow.log(f'netplay: cancelled: X4 stays as it is ({type(self).__name__} '
+                              f'{self.request.kind}: nothing installed, no restart)')
             raise Cancelled()
 
     def sleep(self, seconds):
@@ -1439,6 +1463,22 @@ class Flow:
         except (OSError, ValueError):
             return ''
 
+    def launcher_id(self):
+        """This launcher's own id for the master's joins (32 hex, kept per kit and lane across launcher starts): a join
+        from it retakes a slot an earlier join of it still holds (lobbyfix-3, 12 Dec). '' when it cannot be kept."""
+        import secrets
+        try:
+            path = Path(self.config.kit.sessions) / f'launcher-id-{int(getattr(self.config, "lane", 0) or 0)}.txt'
+            known = path.read_text(encoding='ascii').strip() if path.is_file() else ''
+            if HEX32.fullmatch(known):
+                return known
+            path.parent.mkdir(parents=True, exist_ok=True)
+            made = secrets.token_hex(16)
+            path.write_text(made + '\n', encoding='ascii')
+            return made
+        except (OSError, AttributeError, TypeError, ValueError, UnicodeError):
+            return ''
+
     def name_key(self):
         """This player's key for its slot in a continued game: its chat name's; in the round after a restart after a
         desync without a chat name, its old slot's (rejoin.slot_key: the host gives every nameless slot that key)."""
@@ -1803,6 +1843,7 @@ class Flow:
         self.restarting = False
         if job is not None:
             job.cancel()
+            self.unwinding = job   # its thread may still finish a step (a continue's build): the next host waits for it
         self.copy_text = ''
         self.idle()
 
@@ -2645,6 +2686,10 @@ class Flow:
             self.handover_before = None
             self.restarting = False
             plural = 's' if minutes != 1 else ''
+        # its thread is let go (it may never end): the master's slot and heartbeat are given up now (lobbyfix-3, 12 Dec:
+        # a stalled join's heartbeat held its slot, and every retry of the same player was refused 'every place is taken')
+        threading.Thread(target=job.released, name='netplay-release', daemon=True).start()
+        with self.lock:
             self.state.set('error', (f'X4 Online stopped waiting: {job.step_text} made no progress for {minutes} minute{plural}.',
                                      *self.help_lines(), 'Cancel to go back.'))
         self.auto_report('error')
@@ -2840,9 +2885,18 @@ class Backend:
         """The save folder of this PC's X4 in the session (its join saves are in save/mpjoin), or None."""
         return None
 
-    def install_session(self, files, progress):
-        """X4 runs this session's overlay with its save staged (starts X4 again when it runs another)."""
+    def install_session(self, files, progress, check=None):
+        """X4 runs this session's overlay with its save staged (starts X4 again when it runs another). check (the job's
+        Job.wanted) is called right before X4 is changed, closed or started: it raises Cancelled for a cancelled job."""
         raise NotImplementedError
+
+    def restart_why(self, files):
+        """Why X4 must close and start again for this session (the page says so first), or None."""
+        return None
+
+    def runs_story(self):
+        """True while this PC's X4 runs a story session's load order (a story game then needs no restart)."""
+        return False
 
     def page_up(self, wait_s, check=None):
         """True once the X4 of the session shows the Multiplayer page (Job.page_up), waiting at most wait_s (check()

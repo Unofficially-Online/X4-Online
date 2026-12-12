@@ -417,6 +417,65 @@ class ContinuedByAnyPlayer(FlowCase):
         self.assertNotIn('host_slot', master.called('create_game')[-1][2])   # the second, older form
         self.assertEqual(len(master.games), 1)
 
+    # norestart-12 (12 Dec, live E1c): the owner's 3-slot save played by two: after a resync the next round waited for the
+    # host's Start (or START_AFTER_S) because slot 3 was missing. The round after a resync starts by itself once every
+    # player of the ended round is back and ready; the slots that round played without (rejoin 'parked') stay parked.
+    def resync_round(self, net, parked, players=3, name='ana'):
+        host, save_id = self.continuing(name, net, 'Ana', 1, players=players,
+                                        names={'1': 'Ana', '2': 'Tobi', '3': 'Lior'})
+        host.config.rejoin = {'role': 'host', 'names': {'1': 'Ana', '2': 'Tobi', '3': 'Lior'}, 'open': [], 'parked': parked}
+        host.request(f'CONTINUE|0|{save_id}|')
+        self.wait_phase(host, 'hosting')
+        return host
+
+    def test_a_resync_round_starts_by_itself_when_the_ended_rounds_players_are_back(self):
+        master = fakes.FakeMaster()
+        host = self.resync_round(fakes.network(master, fakes.FakeNat(reachable=False)), [3])
+        joiner = self.flow('tobi', fakes.network(master))
+        joiner.backend.chat_name = lambda: 'Tobi'
+        joiner.request('JOINCODE|k7qx3fna')
+        mine = host.take_start(timeout=20)                     # no Start click
+        self.assertIsNotNone(mine, (host.state.lines[-4:], host.logs[-6:]))
+        self.assertEqual((mine.slot, mine.stand_in), (1, (3,)))
+        self.assertEqual(joiner.take_start(timeout=10).slot, 2)
+        self.assertTrue(any('everyone of the ended round is back and ready' in line for line in host.logs), host.logs[-6:])
+        # the next resync's round knows slot 3 was not played this round either
+        self.assertTrue(fakes.wait_for(lambda: (host.session_info.get('rejoin') or {}).get('parked') == [3], 10),
+                        host.session_info.get('rejoin'))
+
+    def test_a_resync_round_waits_for_a_player_of_the_ended_round(self):
+        master = fakes.FakeMaster()
+        host = self.resync_round(fakes.network(master, fakes.FakeNat(reachable=False)), [])   # all three played it
+        joiner = self.flow('tobi', fakes.network(master))
+        joiner.backend.chat_name = lambda: 'Tobi'
+        joiner.request('JOINCODE|k7qx3fna')
+        self.assertTrue(fakes.wait_for(lambda: self.fields(host).get('can_start') is True, 20), host.state.lines)
+        self.assertIsNone(host.take_start(timeout=3))           # Lior was in the game: the rule of before (Start / START_AFTER_S)
+        self.assertTrue(any('waiting for Lior' in line for line in host.state.lines) or
+                        'Lior' in str(self.fields(host).get('resync') or host.state.lines), host.state.lines[-6:])
+
+    def lan_resync_round(self, parked):
+        host = self.resync_round(fakes.network(fakes.FakeMaster(reachable=False)), parked)
+        invite = self.fields(host)['code']
+        address, _port, _token = lobby.parse_invite(invite)
+        joiner = self.flow('tobi', fakes.network(fakes.FakeMaster(reachable=False)))
+        joiner.backend.chat_name = lambda: 'Tobi'
+        joiner.backend.clipboard = invite.replace(address, '127.0.0.1')   # the test's host is this PC
+        joiner.request('JOIN')
+        return host, joiner
+
+    def test_a_lan_resync_round_starts_by_itself_when_the_ended_rounds_players_are_back(self):
+        host, joiner = self.lan_resync_round([3])
+        mine = host.take_start(timeout=20)                     # no Start click
+        self.assertIsNotNone(mine, (host.state.lines[-4:], host.logs[-6:]))
+        self.assertEqual((mine.slot, mine.stand_in, mine.mode), (1, (3,), 'lan'))
+        self.assertEqual(joiner.take_start(timeout=10).slot, 2)
+
+    def test_a_lan_resync_round_waits_for_a_player_of_the_ended_round(self):
+        host, joiner = self.lan_resync_round([])
+        self.assertTrue(fakes.wait_for(lambda: self.fields(host).get('can_start') is True, 20), host.state.lines)
+        self.assertIsNone(host.take_start(timeout=3))
+
     def test_the_slot_can_be_asked_for_and_a_third_player_is_parked(self):
         master = fakes.FakeMaster()
         host, save_id = self.continuing('lior', fakes.network(master, fakes.FakeNat(reachable=False)), '', 0, players=3,
@@ -433,6 +492,146 @@ class ContinuedByAnyPlayer(FlowCase):
         self.assertEqual((mine.slot, mine.stand_in, mine.mode), (3, (2,), 'relay'))   # Tobi did not come: parked by the master's relay
         self.assertEqual(master.called('start')[-1][2].get('stand_in'), (2,))
         self.assertEqual(joiner.take_start(timeout=10).slot, 1)
+
+
+class CancelledPreparation(FlowCase):
+    """lobbyfix-1 (11 Dec, the owner's 'crash'): a Continue cancelled 4 s after its press had its preparation run on for
+    30 s; then the launcher installed the session anyway and closed X4 for its restart. A cancelled host, continue or join
+    never installs a session, never closes or restarts X4, and the page stays idle; the session made meanwhile is kept
+    for reuse, and a later Continue of the same save works."""
+
+    def continuing(self, name, start='x4ep1_gamestart_terran1'):
+        runs = self.root / name / 'runs'
+        save = runs / 'r1' / 'saves' / 'player'
+        save.mkdir(parents=True)
+        body = b'a saved game'
+        (save / 'mine-t9000.xml.gz').write_bytes(body)
+        sidecar = {'format': 'X4LAN_MILESTONE_SAVE_1', 'kind': 'player', 'name': 'mine-t9000', 'tick': 9000,
+                   'file': 'mine-t9000.xml.gz', 'sha256': hashlib.sha256(body).hexdigest(), 'names': {'1': 'Ana'},
+                   'collected': '2026-12-07 10:00:00', 'session': {'players': 2, 'mode': 'coop', 'base_start': start},
+                   'recipe': {'open': []}, 'save_name': 'mine',
+                   'game': {'id': 'a' * 16, 'name': 'Friday', 'played_ticks': 9000, 'tick_hz': 30}}
+        (save / 'mine-t9000.json').write_text(json.dumps(sidecar))
+        files = self.session_files(2)
+        flow = self.flow(name, fakes.network(None), master_url=None, host_files=files, auto_start=False,
+                         starts=fakes.STARTS)
+        flow.backend.saved_games_folder = lambda: runs
+        flow.backend.chat_name = lambda: 'Ana'
+        flow.restart_asks = []
+        flow.backend.restart_why = lambda made: flow.restart_asks.append(made) or None
+        return flow, files, hashlib.sha256(body).hexdigest()[:16]
+
+    def test_a_continue_cancelled_while_it_is_prepared_never_installs_or_restarts(self):
+        host, files, save_id = self.continuing('host')
+        building, release = netplay.threading.Event(), netplay.threading.Event()
+
+        def build(saved, progress, cancelled):   # the continue's build: it does not stop mid-way (netkit.milestone_session)
+            building.set()
+            release.wait(10)
+            return files
+        host.backend.continue_session = build
+        host.request(f'CONTINUE|0|{save_id}|X4 game')
+        self.assertTrue(building.wait(5))
+        self.wait_phase(host, 'preparing')
+        lines = ' '.join(host.state.lines)   # a story start: the page says before that X4 will close once for it
+        self.assertIn('Preparing the saved game: about half a minute...', lines)
+        self.assertIn('Then X4 closes once and comes back with the saved game', lines)
+        job = host.job
+        host.request('CANCEL')
+        host.request('CANCEL')                # the second click of the owner's log: phase idle
+        self.assertEqual(host.state.phase, 'idle')
+        release.set()                         # the build runs out after the cancel
+        job.thread.join(5)
+        self.assertFalse(job.thread.is_alive())
+        self.assertEqual(host.backend.installed, [])       # nothing installed: X4 not closed, not restarted
+        self.assertEqual(host.restart_asks, [])            # the restart step was not reached
+        self.assertEqual(host.state.phase, 'idle')
+        self.assertEqual([r for r in host.logs if 'cancelled: X4 stays as it is' in r],
+                         ['netplay: cancelled: X4 stays as it is (HostJob CONTINUE: nothing installed, no restart)'])
+        # a later Continue of the same save works (its session kept: made at once)
+        host.backend.continue_session = lambda saved, progress, cancelled: files
+        host.request(f'CONTINUE|0|{save_id}|X4 game')
+        self.wait_phase(host, 'hosting')
+        self.assertEqual(host.backend.installed, [files])
+
+    def test_the_next_continue_waits_for_the_cancelled_preparation(self):
+        host, files, save_id = self.continuing('host')
+        release = netplay.threading.Event()
+        builds = []
+
+        def build(saved, progress, cancelled):
+            builds.append(time.monotonic())
+            if len(builds) == 1:
+                release.wait(10)
+            return files
+        host.backend.continue_session = build
+        host.request(f'CONTINUE|0|{save_id}|X4 game')
+        self.assertTrue(fakes.wait_for(lambda: len(builds) == 1, 5))
+        host.request('CANCEL')
+        host.request(f'CONTINUE|0|{save_id}|X4 game')   # at once again: it waits, it does not build beside the first
+        self.assertTrue(fakes.wait_for(lambda: 'Finishing the cancelled preparation first...' in host.state.lines, 5))
+        self.assertEqual(len(builds), 1)
+        release.set()
+        self.wait_phase(host, 'hosting')
+        self.assertEqual(len(builds), 2)
+        self.assertEqual(host.backend.installed, [files])
+
+    def test_a_restart_for_the_session_is_said_first_and_a_cancel_then_keeps_x4(self):
+        host, files, save_id = self.continuing('host', start='x4ep1_gamestart_discover')
+        host.backend.continue_session = lambda saved, progress, cancelled: files
+        host.backend.restart_why = lambda made: 'a story session needs X4 to load this extension after the DLCs'
+        from lockstep.launcher import nethost
+        with mock.patch.object(nethost, 'RESTART_SAY_S', 5):
+            host.request(f'CONTINUE|0|{save_id}|X4 game')
+            self.assertTrue(fakes.wait_for(lambda: nethost.restart_line('CONTINUE') in host.state.lines, 5),
+                            host.state.lines)
+            self.assertIn('X4 needs a fresh start for this game: this is not a crash.', host.state.lines)
+            job = host.job
+            host.request('CANCEL')
+            job.thread.join(5)
+        self.assertEqual(host.backend.installed, [])
+        self.assertEqual(host.state.phase, 'idle')
+        self.assertTrue([r for r in host.logs if 'X4 closes once for this game (a story session' in r])
+        self.assertTrue([r for r in host.logs if 'cancelled: X4 stays as it is' in r])
+        # not cancelled: the notice, then the session
+        with mock.patch.object(nethost, 'RESTART_SAY_S', 0.2):
+            host.request(f'CONTINUE|0|{save_id}|X4 game')
+            self.wait_phase(host, 'hosting')
+        self.assertEqual(host.backend.installed, [files])
+
+    def test_a_cancelled_join_installs_nothing(self):
+        joiner = self.flow('joiner', fakes.network(None), master_url=None)
+        job = netjoin.JoinJob(joiner, netplay.Request('JOIN'))
+        job.cancel()
+        with self.assertRaises(netplay.Cancelled):
+            job.install(self.session_files(2))
+        self.assertEqual(joiner.backend.installed, [])
+        self.assertTrue([r for r in joiner.logs if 'cancelled: X4 stays as it is (JoinJob JOIN' in r])
+
+    def test_the_lobby_backend_checks_right_before_a_restart(self):
+        """netlobby.LobbyBackend.install_session: the job's check right before X4 takes the session and again right before
+        X4 is started again with it; a check that raises (a cancelled job) leaves X4 as it is."""
+        from lockstep.launcher import netlobby
+        backend = object.__new__(netlobby.LobbyBackend)
+        calls = []
+        backend.game = mock.Mock(runs=mock.Mock(return_value=False), take=mock.Mock(side_effect=lambda form: calls.append('take') or False),
+                                 start=mock.Mock(side_effect=lambda form: calls.append('start')))
+        backend.note_played = lambda made: calls.append('played')
+        files = self.session_files(2)
+        cancelled = []
+
+        def check():
+            calls.append('check')
+            if cancelled:
+                raise netplay.Cancelled()
+        with mock.patch.object(netlobby.extension, 'verify_overlay', lambda overlay: None):
+            backend.install_session(files, lambda done: None, check=check)
+            self.assertEqual(calls, ['check', 'take', 'check', 'start', 'played'])
+            calls.clear()
+            backend.game.take.side_effect = lambda form: calls.append('take') or cancelled.append(True) or False
+            with self.assertRaises(netplay.Cancelled):   # cancelled while take() looked: no restart
+                backend.install_session(files, lambda done: None, check=check)
+        self.assertEqual(calls, ['check', 'take', 'check'])
 
 
 class SlotSelect(FlowCase):
@@ -808,6 +1007,274 @@ class CommonLoad(FlowCase):
         self.assertNotRegex(netplay.loading_line(2, 3), r'\d+ s')
 
 
+class PreparedGame(FlowCase):
+    """The joiner's pre-load check (lobbyfix-1/-2, 12 Dec, the owner's order): before X4 loads a joined game, the joiner's
+    prepared game (session files + overlay, fresh or kept) is compared with the host's recipe and the host's fingerprint
+    (prepfinger); with X4MP_PREPARED_CHECK=enforce a difference is deleted, fetched and built again, compared again;
+    still different: a refusal, no load. These tests run enforced; the release default (log only) is PreparedGameLogOnly.
+    Mocked flows (fake builds, fake backends), no X4."""
+
+    def setUp(self):
+        super().setUp()
+        self.tampered_builds = 0
+        patcher = mock.patch.dict(os.environ, {'X4MP_PREPARED_CHECK': 'enforce'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def builder(self, tamper=lambda out, number: None):
+        """The fake build, with tamper(out, build number) after it (a file changed by hand after the build)."""
+        inner = fakes.fake_build(self.builds)
+
+        def run(command, cwd=None, capture_output=True, text=True):
+            result = inner(command, cwd=cwd, capture_output=capture_output, text=text)
+            tamper(Path(command[command.index('--out') + 1]), len(self.builds))
+            return result
+        patcher = mock.patch.object(netkit.subprocess, 'run', run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def host_fingerprint(self, change):
+        """The host's fingerprint changed by change(found) (the host's PC prepared another game than it serves)."""
+        from lockstep.launcher import prepfinger
+        real = prepfinger.of_session
+
+        def of_session(files, release):
+            found = real(files, release)
+            if 'host-session' in str(files.overlay):
+                change(found)
+                found['digest'] = prepfinger.digest(found)
+            return found
+        patcher = mock.patch.object(prepfinger, 'of_session', of_session)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def lan_join(self, host_files=None):
+        host = self.flow('host', fakes.network(fakes.FakeMaster(reachable=False)), host_files=host_files or self.session_files(2))
+        host.request('HOST|0|2|')
+        self.wait_phase(host, 'hosting')
+        invite = self.fields(host)['code']
+        address = lobby.parse_invite(invite)[0]
+        joiner = self.flow('joiner', fakes.network(fakes.FakeMaster(reachable=False)))
+        joiner.backend.clipboard = invite.replace(address, '127.0.0.1')
+        joiner.request('JOIN')
+        return host, joiner
+
+    def joined(self, host, joiner):
+        start = joiner.take_start(timeout=20)
+        self.assertIsNotNone(start, (joiner.state.lines, joiner.logs[-8:]))
+        self.assertIsNotNone(host.take_start(timeout=10), host.logs[-6:])
+        self.assertEqual(len(joiner.backend.installed), 1)
+        installed = joiner.backend.installed[0]
+        self.assertEqual(installed.snapshot.read_bytes(), host.backend.host_files.snapshot.read_bytes())
+        return installed
+
+    def refused(self, joiner, item):
+        self.wait_phase(joiner, 'error', 20)
+        self.assertIn(f'This PC could not prepare the same game as the host: {item}.', joiner.state.lines)
+        self.assertEqual(joiner.backend.installed, [])                    # nothing was loaded
+        lines = [r for r in joiner.logs if 'prepared games equal: no' in r]
+        self.assertEqual(len(lines), 2, joiner.logs[-8:])
+        self.assertIn(f'prepared games equal: no: {item}: deleted, fetched and built again', lines[0])
+        self.assertIn(f'prepared games equal: no: {item} (after fetching and building again)', lines[1])
+
+    def test_equal_games_take_the_quiet_path(self):
+        host, joiner = self.lan_join()
+        self.joined(host, joiner)
+        self.assertEqual(len(self.builds), 1)
+        self.assertFalse([r for r in joiner.logs if 'prepared games equal: no' in r])
+        self.assertEqual(len([r for r in joiner.logs if 'prepared games equal: yes (this PC against the host\'s), fingerprint' in r]), 1)
+        self.assertTrue(fakes.wait_for(lambda: [r for r in host.logs if 'player 2: prepared games equal: yes' in r]),
+                        host.logs[-8:])
+        self.assertEqual(len([r for r in host.logs if 'netplay: prepared game fingerprint' in r]), 1)
+
+    def test_an_overlay_file_changed_by_hand_is_caught_and_built_again(self):
+        """Changed after the build, its manifest not: the check against the recipe (the manifest) catches it."""
+        def tamper(out, number):
+            if number == 1:
+                (out / 'md' / 'setup.xml').write_bytes(b'<mdscript name="Changed"/>\n')
+        self.builder(tamper)
+        host, joiner = self.lan_join()
+        installed = self.joined(host, joiner)
+        self.assertEqual(len(self.builds), 2)
+        self.assertEqual((Path(installed.overlay) / 'md' / 'setup.xml').read_bytes(), fakes.SETUP_MD)
+        self.assertEqual([r for r in joiner.logs if 'prepared games equal: no' in r],
+                         ['netplay: prepared games equal: no: overlay: deleted, fetched and built again'])
+        self.assertEqual(len([r for r in joiner.logs if 'prepared games equal: yes' in r]), 1)
+
+    def test_an_overlay_file_changed_with_its_manifest_is_caught_by_the_hosts_fingerprint(self):
+        def tamper(out, number):
+            if number == 1:
+                (out / 'aiscripts').mkdir()
+                (out / 'aiscripts' / 'order.fight.xml').write_bytes(b'<diff/>\n')
+                fakes.overlay_manifest(out)
+        self.builder(tamper)
+        host, joiner = self.lan_join()
+        installed = self.joined(host, joiner)
+        self.assertEqual(len(self.builds), 2)
+        self.assertFalse((Path(installed.overlay) / 'aiscripts').exists())
+        self.assertIn('netplay: prepared games equal: no: overlay: deleted, fetched and built again', joiner.logs)
+
+    def test_an_overlay_apart_after_the_second_build_is_refused(self):
+        self.builder(lambda out, number: (out / 'md' / 'setup.xml').write_bytes(b'<mdscript name="Changed"/>\n'))
+        host, joiner = self.lan_join()
+        self.refused(joiner, 'overlay')
+        self.assertEqual(len(self.builds), 2)
+
+    def test_a_config_line_apart_is_refused_after_the_second_try(self):
+        files = self.session_files(2)
+        with open(Path(files.overlay) / 'ui' / 'config.lua.append', 'a') as handle:   # the host's overlay, one line more
+            handle.write('X4LAN_CONFIG.native_gate_extra = true\n')
+        fakes.overlay_manifest(files.overlay)
+        host, joiner = self.lan_join(files)
+        self.refused(joiner, 'config')
+        self.assertEqual(len(self.builds), 2)
+        self.assertTrue(fakes.wait_for(lambda: not [r for r in host.logs if 'prepared games equal: yes' in r]))
+
+    def test_a_save_changed_after_its_download_is_fetched_again(self):
+        real = netjoin.JoinJob.lan_session
+        calls = []
+
+        def lan_session(job, answer, game, address):
+            files = real(job, answer, game, address)
+            calls.append(files)
+            if len(calls) == 1:   # a stale save in the prepared copy (changed after its check)
+                Path(files.snapshot).write_bytes(b'SAVE-stale')
+            return files
+        with mock.patch.object(netjoin.JoinJob, 'lan_session', lan_session):
+            host, joiner = self.lan_join()
+            self.joined(host, joiner)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(self.builds), 2)   # everything fetched and built again
+        self.assertIn('netplay: prepared games equal: no: save: deleted, fetched and built again', joiner.logs)
+
+    def test_a_save_apart_from_the_hosts_is_refused(self):
+        self.host_fingerprint(lambda found: found.update(save='f' * 64))
+        host, joiner = self.lan_join()
+        self.refused(joiner, 'save')
+        self.assertTrue(fakes.wait_for(lambda: not joiner.job or not joiner.job.alive(), 10))
+
+    def test_a_wrong_slot_role_is_refused(self):
+        self.host_fingerprint(lambda found: found['slots']['2'].update(role='new player', start='x4ep1_gamestart_tutorial'))
+        host, joiner = self.lan_join()
+        self.refused(joiner, 'slot 2 role')
+
+    def test_a_host_without_a_fingerprint_joins_with_one_line(self):
+        from lockstep.launcher import nethost
+        with mock.patch.object(nethost.HostJob, 'fingerprint', lambda job, files: None):
+            host, joiner = self.lan_join()
+            self.joined(host, joiner)
+        self.assertEqual(len([r for r in joiner.logs if 'the host sent no fingerprint' in r]), 1, joiner.logs[-8:])
+        self.assertFalse([r for r in host.logs if 'prepared games equal' in r])
+
+    def test_without_enforce_a_difference_is_logged_and_loaded(self):
+        self.host_fingerprint(lambda found: found.update(save='f' * 64))
+        for value in ('0', '', 'log'):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {'X4MP_PREPARED_CHECK': value}):
+                from lockstep.launcher import prepfinger
+                self.assertFalse(prepfinger.check_on())
+        self.assertTrue(prepfinger.check_on({'X4MP_PREPARED_CHECK': ' Enforce '}))
+
+    def test_a_direct_games_check_in_carries_both_fingerprints(self):
+        """A master game in direct mode: the host's check-in answer carries its fingerprint, the joiner's check-in its
+        own; the host's log says whether they are equal; the joiner refuses a difference before its load."""
+        master = fakes.FakeMaster()
+        host = self.flow('host', fakes.network(master, fakes.FakeNat(reachable=True)), host_files=self.session_files(2))
+        host.request('HOST|1|2|Friday')
+        self.wait_phase(host, 'hosting')
+        game = next(iter(master.games.values()))
+        slot = master.add_player(game['game_id'], ready=True)
+        self.assertIsNotNone(host.take_start(timeout=10), host.logs[-5:])
+        theirs = host.job.prepared
+        answers = []
+        reached = netlan.check_in([('127.0.0.1', self.port + 1)], game['game_id'], slot, answers=answers,
+                                  prepared=dict(theirs, save='f' * 64))
+        self.assertEqual(reached, '127.0.0.1')
+        self.assertEqual(answers[0]['prepared'], theirs)
+        self.assertTrue(fakes.wait_for(lambda: [r for r in host.logs if f'player {slot}: prepared games equal: no: save' in r]),
+                        host.logs[-6:])
+        logs = []
+        job = mock.Mock(flow=mock.Mock(log=logs.append))
+        netjoin.JoinJob.compare_at_check_in(job, {'slot': slot, 'prepared_mine': theirs}, answers[0])
+        self.assertIn('(check-in)', logs[-1])
+        with self.assertRaises(netplay.JobFailed) as refused:
+            netjoin.JoinJob.compare_at_check_in(job, {'slot': slot, 'prepared_mine': dict(theirs, release='other')},
+                                                answers[0])
+        self.assertIn('could not prepare the same game as the host: release', str(refused.exception.args[0]))
+        with mock.patch.dict(os.environ, {'X4MP_PREPARED_CHECK': ''}):   # the release default: logged, not refused
+            netjoin.JoinJob.compare_at_check_in(job, {'slot': slot, 'prepared_mine': dict(theirs, release='other')},
+                                                answers[0])
+        self.assertIn('prepared games equal: no: release (check-in;', logs[-2])
+        self.assertEqual('netplay: the prepared-game check only logs: loaded all the same', logs[-1])
+        netjoin.JoinJob.compare_at_check_in(job, {'slot': slot, 'prepared_mine': theirs}, {'ok': True})   # an older host
+        self.assertIn('the host sent no fingerprint at the check-in', logs[-1])
+
+
+class PreparedGameLogOnly(PreparedGame):
+    """The release default (0.26.5.6): the pre-load check only LOGS. One compare, 'prepared games equal: yes' or
+    'no: <item>' in the joiner's log (the host's says the same per player), and the game loads all the same: no deletion,
+    no second fetch or build, never a refusal; a fault of the check itself is one line, not a stop. Mocked, no X4."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, {'X4MP_PREPARED_CHECK': ''})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def logged_and_loaded(self, joiner, item):
+        lines = [r for r in joiner.logs if 'prepared games equal: no' in r]
+        self.assertEqual(len(lines), 1, joiner.logs[-8:])
+        self.assertTrue(lines[0].startswith(f'netplay: prepared games equal: no: {item} ('), lines[0])
+        self.assertIn('netplay: the prepared-game check only logs: loaded all the same (X4MP_PREPARED_CHECK=enforce '
+                      'would fetch again and refuse)', joiner.logs)
+        self.assertEqual(len(self.builds), 1)                     # never built again
+
+    def test_equal_games_take_the_quiet_path(self):
+        super().test_equal_games_take_the_quiet_path()
+
+    def test_a_save_apart_from_the_hosts_is_logged_and_loaded(self):
+        self.host_fingerprint(lambda found: found.update(save='f' * 64))
+        host, joiner = self.lan_join()
+        self.joined(host, joiner)
+        self.logged_and_loaded(joiner, 'save')
+        self.assertTrue(fakes.wait_for(lambda: [r for r in host.logs if 'player 2: prepared games equal: no: save' in r]),
+                        host.logs[-8:])
+
+    def test_an_overlay_file_changed_by_hand_is_logged_and_loaded(self):
+        def tamper(out, number):
+            if number == 1:
+                (out / 'md' / 'setup.xml').write_bytes(b'<mdscript name="Changed"/>\n')
+        self.builder(tamper)
+        host, joiner = self.lan_join()
+        self.joined(host, joiner)
+        self.logged_and_loaded(joiner, 'overlay')
+
+    def test_a_wrong_slot_role_is_logged_and_loaded(self):
+        self.host_fingerprint(lambda found: found['slots']['2'].update(role='new player', start='x4ep1_gamestart_tutorial'))
+        host, joiner = self.lan_join()
+        self.joined(host, joiner)
+        self.logged_and_loaded(joiner, 'slot 2 role')
+
+    def test_a_fault_of_the_check_itself_never_stops_the_join(self):
+        from lockstep.launcher import prepfinger
+        with mock.patch.object(prepfinger, 'self_check', side_effect=RuntimeError('broken')):
+            host, joiner = self.lan_join()
+            self.joined(host, joiner)
+        self.assertIn('netplay: prepared games equal: not known (the check failed: RuntimeError: broken); loaded all the '
+                      'same', joiner.logs)
+
+    # the enforced refusals of PreparedGame do not apply here
+    test_an_overlay_file_changed_by_hand_is_caught_and_built_again = None
+    test_an_overlay_file_changed_with_its_manifest_is_caught_by_the_hosts_fingerprint = None
+    test_an_overlay_apart_after_the_second_build_is_refused = None
+    test_a_config_line_apart_is_refused_after_the_second_try = None
+    test_a_save_changed_after_its_download_is_fetched_again = None
+    test_a_save_apart_from_the_hosts_is_refused = None
+    test_a_wrong_slot_role_is_refused = None
+    test_without_enforce_a_difference_is_logged_and_loaded = None
+    test_a_direct_games_check_in_carries_both_fingerprints = None
+    test_a_host_without_a_fingerprint_joins_with_one_line = None
+
+
 class SameDlcs(FlowCase):
     """A joiner's X4 runs the official DLCs of the host's world, else the join stops before X4 starts (netjoin.check_dlcs:
     the save's <patches> header against this PC's DLC folders)."""
@@ -984,6 +1451,125 @@ class JoinWithMaster(FlowCase):
         host_start = host.take_start(timeout=10)
         self.assertEqual(host_start.token, start.token)
 
+    def test_a_second_join_of_the_same_game_says_that_it_reuses_its_files_and_overlay(self):
+        """lobbyfix-1 (11 Dec): a joiner that left and joined the same game again takes the session files and overlay of its
+        first join (keyed by the host's save and recipe SHA-256s, the overlay by the gate DLL and snapshot SHA-256s: nothing
+        in them depends on the slot or on whose player it is); that quiet path now says so in the log."""
+        master, host, game = self.hosted(players=3)
+        joiner = self.flow('joiner', fakes.network(master))
+        joiner.request('JOINCODE|k7qx3fna')
+        self.wait_phase(joiner, 'waiting', 20)
+        self.assertFalse([r for r in joiner.logs if 'reused, no' in r])
+        joiner.request('CANCEL')
+        self.assertTrue(fakes.wait_for(lambda: joiner.job is None or not joiner.job.alive(), 10))
+        joiner.request('JOINCODE|k7qx3fna')
+        self.wait_phase(joiner, 'waiting', 20)
+        self.assertEqual(len(self.builds), 1)                     # built once
+        files_line = [r for r in joiner.logs if 'the session files of this game are here already' in r]
+        overlay_line = [r for r in joiner.logs if 'the overlay of this game is here already' in r]
+        self.assertEqual((len(files_line), len(overlay_line)), (1, 1), joiner.logs[-10:])
+        self.assertIn('reused, no download', files_line[0])
+        self.assertIn('reused, no build', overlay_line[0])
+        self.assertEqual(joiner.backend.installed[-1].snapshot.read_bytes(), host.backend.host_files.snapshot.read_bytes())
+        self.assertEqual(len([r for r in joiner.logs if 'prepared games equal: yes' in r]), 0)   # relay
+        self.assertEqual(len([r for r in joiner.logs if 'the host sent no fingerprint' in r]), 2)
+
+    def test_a_rejoin_whose_kept_overlay_was_changed_by_hand_builds_it_again(self):
+        """The quiet path of a re-join reuses the overlay of the first join: one changed by hand since is caught before the
+        load (against the recipe: the master passes no fingerprint yet), deleted and built again; the game then starts.
+        Enforced (X4MP_PREPARED_CHECK=enforce); the release default only logs (PreparedGameLogOnly)."""
+        patcher = mock.patch.dict(os.environ, {'X4MP_PREPARED_CHECK': 'enforce'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        master, host, game = self.hosted(players=2)
+        joiner = self.flow('joiner', fakes.network(master))
+        with mock.patch.object(netjoin.JoinJob, 'ready', lambda job, game: None):   # the first join stays in its lobby
+            joiner.request('JOINCODE|k7qx3fna')
+            self.assertTrue(fakes.wait_for(lambda: joiner.backend.installed, 20), joiner.logs[-6:])
+            joiner.request('CANCEL')
+            self.assertTrue(fakes.wait_for(lambda: joiner.job is None or not joiner.job.alive(), 10))
+        overlays = list(joiner.config.kit.sessions.glob('joined-*/overlay'))
+        self.assertEqual(len(overlays), 1)
+        (overlays[0] / 'md' / 'setup.xml').write_bytes(b'<mdscript name="Changed by hand"/>\n')
+        joiner.request('JOINCODE|k7qx3fna')
+        start = joiner.take_start(timeout=20)
+        self.assertIsNotNone(start, (joiner.state.lines, joiner.logs[-8:]))
+        self.assertEqual(len(self.builds), 2)
+        self.assertIn('reused, no build', ' '.join(joiner.logs))
+        self.assertIn('netplay: prepared games equal: no: overlay: deleted, fetched and built again', joiner.logs)
+        self.assertEqual((Path(joiner.backend.installed[-1].overlay) / 'md' / 'setup.xml').read_bytes(), fakes.SETUP_MD)
+        self.assertIn('netplay: the host\'s fingerprint did not reach this PC (relay mode): checked against the recipe only',
+                      joiner.logs)
+
+    def test_a_dead_first_attempt_never_locks_the_player_out_of_its_own_slot(self):
+        """lobbyfix-3 (12 Dec, live): a joiner's first attempt died after its join (its slot held at the master, e.g. a
+        stalled job's heartbeat); its next join from the same launcher retakes that slot. Another launcher is refused
+        while the slot is truly taken."""
+        master, host, game = self.hosted(players=2)
+        joiner = self.flow('joiner', fakes.network(master))
+        own = joiner.launcher_id()
+        self.assertRegex(own, r'^[0-9a-f]{32}$')
+        self.assertEqual(joiner.launcher_id(), own)                              # kept: the same id on the next start
+        dead = master.api_join(game['game_id'], self.RELEASE, launcher=own)     # the first attempt, never left
+        self.assertEqual(dead['slot'], 2)
+        other = self.flow('other', fakes.network(master))
+        other.request('JOINCODE|k7qx3fna')
+        self.wait_phase(other, 'error', 20)
+        self.assertIn('Every place in this game is taken', ' '.join(other.state.lines))
+        joiner.request('JOINCODE|k7qx3fna')
+        start = joiner.take_start(timeout=20)
+        self.assertIsNotNone(start, (joiner.state.lines, joiner.logs[-6:]))
+        self.assertEqual(start.slot, 2)
+        self.assertEqual(master.retaken, [2])
+        joined = [c for c in master.called('join') if c[2].get('launcher') == own]
+        self.assertEqual(joined[0][2].get('beat_s'), netjoin.JOIN_BEAT_S)
+
+    def test_a_download_that_fails_on_this_pc_is_started_again_clean(self):
+        master, host, game = self.hosted(players=2)
+        joiner = self.flow('joiner', fakes.network(master))
+        real, failures = master.api_download, []
+
+        def download(game_id, ticket, name, dest, sha256, size, progress=None):
+            if not failures:
+                failures.append(name)
+                Path(str(dest) + '.part').write_bytes(b'half')
+                raise PermissionError(32, 'The process cannot access the file because it is being used by another process')
+            return real(game_id, ticket, name, dest, sha256, size, progress)
+        with mock.patch.object(master, 'api_download', download):
+            joiner.request('JOINCODE|k7qx3fna')
+            start = joiner.take_start(timeout=20)
+        self.assertIsNotNone(start, (joiner.state.lines, joiner.logs[-6:]))
+        line = [r for r in joiner.logs if 'failed (try 1 of 2)' in r]
+        self.assertEqual(len(line), 1, joiner.logs[-8:])
+        self.assertIn('its partial files deleted', line[0])
+        self.assertFalse(list(joiner.config.kit.sessions.glob('joined-*/*.part')))
+
+    def test_a_download_that_keeps_failing_says_what_failed(self):
+        master, host, game = self.hosted(players=2)
+        joiner = self.flow('joiner', fakes.network(master))
+
+        def download(*args, **kwargs):
+            raise PermissionError(32, 'The process cannot access the file because it is being used by another process')
+        with mock.patch.object(master, 'api_download', download):
+            joiner.request('JOINCODE|k7qx3fna')
+            self.wait_phase(joiner, 'error', 20)
+        text = ' '.join(joiner.state.lines)
+        self.assertIn('failed on this PC: The process cannot access the file', text)
+        self.assertIn('Another program may hold the file', text)
+        self.assertTrue(fakes.wait_for(lambda: len(master.called('leave')) == 1))   # its slot given back
+
+    def test_a_stalled_join_gives_its_slot_up_at_once(self):
+        """A job the stall limit lets go may hang for good: its leave (slot and heartbeat) runs from the flow."""
+        flow = self.flow('joiner', fakes.network(fakes.FakeMaster()))
+        left = []
+        job = netjoin.JoinJob(flow, netplay.parse_request('JOINCODE|k7qx3fna'))
+        job.stall_limit = 1
+        job.on_stall(lambda: left.append('left'))
+        flow.job = job
+        flow.stalled(job)
+        self.assertTrue(fakes.wait_for(lambda: left == ['left'], 5))
+        self.assertEqual(flow.state.phase, 'error')
+
     def test_a_join_waits_for_the_hosts_upload_then_offers_try_again(self):
         """Row 88 (9 Dec): the master named the host's game before its session files were uploaded; the join gave up after
         5 tries in 15 s. Now it waits (the page says so), and when the wait is over the error page's Try again sends the
@@ -1035,7 +1621,7 @@ class JoinWithMaster(FlowCase):
         joiner = self.flow('joiner', fakes.network(master))
         tried = []
 
-        def check_in(addresses, game_id, slot, timeout=1.5, log=print):
+        def check_in(addresses, game_id, slot, timeout=1.5, log=print, answers=None, prepared=None):
             tried.extend(addresses)
             return '192.168.10.7'
         with mock.patch.object(netjoin.netlan, 'check_in', check_in), \

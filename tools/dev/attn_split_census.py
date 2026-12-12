@@ -60,7 +60,7 @@ def classify(run, sectors_of, regions, x4=None):
         equal = a[t]['state'] == b[t]['state']
         objects = [] if equal else crd.differing(a[t], b[t])
         by_region, by_class = Counter(), {}
-        for key, side, kind, parent, domains in objects:
+        for key, side, kind, parent, domains, *_ in objects:
             s = sector(key)
             region = regions.get(s, 'outside' if s else 'unplaced')
             by_region[region] += 1

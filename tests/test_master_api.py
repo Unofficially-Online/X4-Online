@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 import unittest
+import unittest.mock
 
 from master_support import (HOST_IP, OTHER_IP, PLAYER_IP, RELEASE, MasterCase, MasterLimits)
 
@@ -891,6 +892,56 @@ class IdlePlayerTests(MasterCase):
                 break
             time.sleep(0.3)
         self.assertEqual([row['slot'] for row in players], [1])
+
+
+class JoiningSlotTests(MasterCase):
+    """lobbyfix-3 (12 Dec, live): a joiner's first attempt died after its join (a failed download, a stalled job); its
+    dead attempt held the slot and every retry of the same player was refused 'every slot of the game is taken'. A join
+    from the same launcher (its id) retakes that slot; another player is still refused while the slot is truly taken;
+    a joiner gone silent before its ready is freed after 3 missed beats of the period its join announced."""
+    LAUNCHER = 'a' * 32
+
+    def join_as(self, game, launcher='', beat_s=None, ip=PLAYER_IP):
+        body = {'release': RELEASE}
+        if launcher:
+            body['launcher'] = launcher
+        if beat_s is not None:
+            body['beat_s'] = beat_s
+        return self.call('POST', f'/api/v1/games/{game["game_id"]}/join', body, ip=ip)
+
+    def test_the_same_launcher_retakes_its_own_joining_slot(self):
+        game = self.host_game(players_max=2)
+        first = self.join_as(game, self.LAUNCHER)
+        self.assertEqual(first.json['slot'], 2)
+        again = self.join_as(game, self.LAUNCHER)                     # the first attempt died half-way
+        self.assertEqual(again.status, 200, again.body)
+        self.assertEqual(again.json['slot'], 2)
+        self.assertNotEqual(again.json['ticket'], first.json['ticket'])
+        self.assertError(self.lobby(game, first.json['ticket'], ip=PLAYER_IP), 403, 'forbidden')   # the old one is gone
+        self.assertEqual(self.lobby(game, again.json['ticket'], ip=PLAYER_IP).status, 200)
+        self.assertTrue(any('slot 2 retaken by its own launcher' in line for line in self.logs), self.logs[-5:])
+
+    def test_another_player_is_refused_while_the_slot_is_taken(self):
+        game = self.host_game(players_max=2)
+        self.assertEqual(self.join_as(game, self.LAUNCHER).json['slot'], 2)
+        self.assertError(self.join_as(game, 'b' * 32, ip=OTHER_IP), 409, 'full')
+        self.assertError(self.join_as(game, ip=OTHER_IP), 409, 'full')   # an older launcher (no id) too
+
+    def test_a_silent_joining_slot_is_freed_after_three_missed_beats(self):
+        from lockstep.master import server
+        game = self.host_game(players_max=3)
+        with unittest.mock.patch.object(server, 'JOINING_IDLE_MIN_S', 0.5):
+            self.assertEqual(self.join_as(game, self.LAUNCHER, beat_s=1).json['slot'], 2)
+            self.assertEqual(self.join_as(game, ip=OTHER_IP).json['slot'], 3)   # an older launcher: the lobby's 90 s
+            deadline = time.monotonic() + 10
+            slots = None
+            while time.monotonic() < deadline:
+                slots = [row['slot'] for row in self.lobby(game, game['host_ticket'], ip=HOST_IP).json['players']]
+                if 2 not in slots:
+                    break
+                time.sleep(0.3)
+        self.assertEqual(slots, [1, 3])
+        self.assertTrue(any('slot 2 left (no request for 3 s)' in line for line in self.logs), self.logs[-5:])
 
 
 class ConnectionCapTests(MasterCase):

@@ -40,6 +40,28 @@ static void test_engine_rng(void) {
     unsigned char t[17];erng_write_trampoline(t);
     assert(t[0]==0x4c && t[1]==0x8b && t[2]==0xc6 && t[3]==0xff && t[4]==0x25 && !t[5] && !t[8] && *(void**)(t+9)==(void*)erng_draw && erng_trampoline_ok(t));
     t[2]^=1;assert(!erng_trampoline_ok(t));
+    /* The attach's draw (the chain's first event, 0xea8cf0): in a session's boot before the snapshot load (phases 0 and 1) from
+     * (0, ship key) in the attach stream, the class fallback likewise, the word untouched; in the load and in admitted frames
+     * the listener's rule; outside a session's boot (no boot mode, not active) the thread's word. */
+    {   const uint64_t keyed=erng_keyed,native=erng_native;erng_attach_keyed=0;
+        *(uint64_t*)(ship+8)=0x5b065;memset(ship,0,8);
+        stats.active=1;boot_mode=1;boot_phase=1;word=0x7777;erng_attach_run(test_erng_draw,&word,2.0f,ship);
+        assert(test_erng_seen==lockstep_seed(ERNG_DOMAIN,0,0x78855,ERNG_ATTACH_STREAM,0,WORLD_KEY_SAVED) && word==0x7777 && erng_keyed==keyed+1);
+        boot_phase=0;erng_attach_run(test_erng_draw,&word,2.0f,ship);
+        assert(test_erng_seen==lockstep_seed(ERNG_DOMAIN,0,0x78855,ERNG_ATTACH_STREAM,0,WORLD_KEY_SAVED) && word==0x7777);
+        *(uint64_t*)(ship+8)=0x9898;memcpy(ship,&vt,8);erng_attach_run(test_erng_draw,&word,2.0f,ship);
+        assert(test_erng_seen==lockstep_seed(ERNG_DOMAIN,0,0,0x2b82440,1+ERNG_ATTACH_STREAM,WORLD_KEY_NONE) && word==0x7777);
+        memset(ship,0,8);*(uint64_t*)(ship+8)=0x5b065;
+        boot_phase=2;erng_attach_run(test_erng_draw,&word,2.0f,ship);   /* the load: the listener's load stream */
+        assert(test_erng_seen==lockstep_seed(ERNG_DOMAIN,0,0x78855,ERNG_LOAD_STREAM,0,WORLD_KEY_SAVED));
+        boot_phase=3;stats.issued=601;erng_attach_run(test_erng_draw,&word,2.0f,ship);   /* an admitted frame: (tick, key) */
+        assert(test_erng_seen==lockstep_seed(ERNG_DOMAIN,601,0x78855,0,0,WORLD_KEY_SAVED) && word==0x7777);
+        boot_mode=0;boot_phase=1;stats.active=0;erng_attach_run(test_erng_draw,&word,2.0f,ship);   /* no session: the word */
+        assert(test_erng_seen==0x7777 && word==(0x7777^0x5555) && erng_native==native+1 && erng_attach_keyed==6);
+        unsigned char ta[17];erng_write_attach_trampoline(ta);
+        assert(ta[0]==0x4d && ta[1]==0x8b && ta[2]==0xc4 && ta[3]==0xff && ta[4]==0x25 && *(void**)(ta+9)==(void*)erng_attach_draw && erng_attach_trampoline_ok(ta));
+        ta[0]^=1;assert(!erng_attach_trampoline_ok(ta));
+        erng_keyed=keyed;erng_native=native;erng_load=2;erng_fallback=2;stats.issued=598;}
     /* Arming refusals on the zero image. */
     stats.active=1;boot_mode=1;boot_phase=0;stats.issued=0;ui_thread=GetCurrentThreadId();erng_installed=0;
     world_identity_installed=0;assert(!erng_arm() && !strcmp(erng_stage,"needs"));world_identity_installed=1;
@@ -56,7 +78,18 @@ static void test_engine_rng(void) {
     erng_done=1;erng_installed=1;assert(erng_owned());
     X4P(ERNG_SITE+2)[0]^=1;assert(erng_state()<0 && !erng_owned());X4P(ERNG_SITE+2)[0]^=1;assert(erng_owned());
     char out[256];assert(erng_status(out,sizeof(out))>0 && strstr(out,"installed=1 ") && strstr(out," keyed=5 native=2 unmapped=2 fallback=2 ") && strstr(out," load=2"));
+    /* The attach site on the same page: CAS, ownership (a changed attach call is the gate's), restore with the listener's. */
+    X4P(ERNG_ATTACH_SITE)[0]=0xe8;d=erng_attach_rel(X4P(ERNG_DRAW));memcpy(X4P(ERNG_ATTACH_SITE)+1,&d,4);
+    assert(erng_attach_state()==0 && !erng_attach_pins());   /* the zero image has none of the instructions around it */
+    assert(VirtualProtect(erng_page,0x1000,PAGE_READWRITE,&old));erng_write_attach_trampoline(erng_page+ERNG_ATTACH_TRAMPOLINE);
+    assert(VirtualProtect(erng_page,0x1000,PAGE_EXECUTE_READ,&ignored));
+    assert(erng_attach_cas(erng_attach_rel(X4P(ERNG_DRAW)),erng_attach_rel(erng_page+ERNG_ATTACH_TRAMPOLINE)) && erng_attach_state()==1);
+    erng_attach_done=1;erng_attach_installed=1;assert(erng_attach_owned() && erng_owned());
+    X4P(ERNG_ATTACH_SITE+3)[0]^=1;assert(erng_attach_state()<0 && !erng_owned());X4P(ERNG_ATTACH_SITE+3)[0]^=1;assert(erng_owned());
+    assert(erng_status(out,sizeof(out))>0 && strstr(out," attach=1/"));
     erng_restore();assert(!erng_installed && erng_restored && !erng_done && erng_state()==0);
+    assert(!erng_attach_installed && !erng_attach_done && erng_attach_state()==0);
+    memset(X4P(ERNG_ATTACH_SITE),0,5);erng_attach_stage="off";
     memset(X4P(ERNG_SITE),0,5);VirtualFree(erng_page,0,MEM_RELEASE);erng_page=saved_page;
     erng_restored=0;erng_stage="idle";erng_keyed=erng_native=erng_unmapped=erng_fallback=erng_load=0;
     VirtualFree(world_identities,0,MEM_RELEASE);world_identities=prior;world_identity_count=prior_count;world_identity_sealed=prior_sealed;
@@ -93,6 +126,12 @@ static void test_engine_rng_native_image(const char *path) {
     /* The refresh call routed by the motion watch does not change the pins. */
     int32_t d;memcpy(&d,X4P(0xea1d9b),4);int32_t other=d+0x1000;memcpy(X4P(0xea1d9b),&other,4);assert(erng_pins());memcpy(X4P(0xea1d9b),&d,4);
     assert(erng_pins());
+    /* The attach's draw site (the chain's first event): its call is Random::FloatRange, r12 the controller's ship, rcx the
+     * thread word, the game time after it; then the post (mov rcx, r12: the ship is the event's source). */
+    assert(erng_attach_state()==0 && erng_attach_pins());
+    assert(X4REL(ERNG_ATTACH_SITE+5u,*(int32_t*)(X4P(ERNG_ATTACH_SITE+1)))==ERNG_DRAW);
+    assert(!memcmp(X4P(0xea9102),"\x49\x8b\xcc",3));
+    X4P(0xea90ab)[2]^=1;assert(!erng_attach_pins());X4P(0xea90ab)[2]^=1;assert(erng_attach_pins());
     test_engine_event_image();   /* test_lockstep_engine_event.h */
     erng_page=saved_page;
     assert(VirtualFree(image,0,MEM_RELEASE));image=prior;

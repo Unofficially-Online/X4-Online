@@ -17,12 +17,23 @@ import threading
 import time
 from pathlib import Path
 
-from . import loadview, lobby, netdropin, netfiles, netkit, netlan, netplay, netprep, session
+from . import hoststarts, loadview, lobby, netdropin, netfiles, netkit, netlan, netplay, netprep, session
 
 MAPPING_LEASE_S = 3600
 START_ANSWER_WAIT_S = 60       # after START, the master's start reaches the lobby answer within this
 LOOP_S = 0.2
 SESSION_LOOP_S = 0.5     # during the session: late check-ins, the players for the in-session page
+# X4 closing for a session's restart, said first (lobbyfix-1, 11 Dec: the owner read it as a crash)
+RESTART_SAY_S = netplay.RESTART_NOTICE_S
+RESTART_SAY_LINES = ('X4 needs a fresh start for this game: this is not a crash.', 'Cancel now keeps X4 as it is.')
+STORY_CLOSE_LINE = 'Then X4 closes once and comes back with the saved game (a story game needs that): about a minute.'
+
+
+def restart_line(kind):
+    return ('X4 closes once and comes back with the saved game: about a minute.' if kind == 'CONTINUE'
+            else 'X4 closes once and comes back with the game: about a minute.')
+
+
 MAPPING_NAMES = {'upnp': 'upnp', 'upnp-igd': 'upnp', 'natpmp': 'natpmp', 'nat-pmp': 'natpmp', 'pcp': 'pcp'}
 
 
@@ -42,6 +53,7 @@ class HostJob(netplay.Job):
         if getattr(self.request, 'seta', '') and self.request.kind == 'HOST':   # the host's SETA rule: the overlay's config
             files = netkit.session_with_seta(self.config.kit, files, self.request.seta, self.flow.log)
         files = self.join_game_session(files, legacy)
+        self.prepared = self.fingerprint(files)   # what every joiner compares its prepared game with (prepfinger)
         self.pack_job = self.early_pack(files)   # the save packed for the master while X4 starts and the game registers
         players = files.players
         opened = drop_in(files)
@@ -50,8 +62,10 @@ class HostJob(netplay.Job):
                 or (f'{start_players}+{len(opened)}-player game' if opened else f'{players}-player game'))
         self.flow.session_info['game_name'] = name   # the saves of this game carry it (savedgames.py lists them by it)
         public = self.request.public and not legacy
+        self.wanted()   # cancelled while the session was made: X4 stays as it is (the session stays kept for reuse)
+        self.say_restart(files)
         self.show('preparing', 'Starting X4 with the session...')
-        self.flow.backend.install_session(files, self.session_progress)
+        self.flow.backend.install_session(files, self.session_progress, check=self.wanted)
         self.check()
         lobby_host = self.open_lobby(files, public)
         names, new = self.slot_view(files.players)   # whose player each slot was (9 Dec): the LAN joiners' pages too
@@ -147,7 +161,9 @@ class HostJob(netplay.Job):
                 'game_id': str(game.get('game_id') or ''), 'secret': str(game.get('secret') or ''),
                 'tcp_port': self.config.port + 1, 'addresses': self.lan_candidates() if start.relay is not None else [],
                 'names': {str(k): v for k, v in (game.get('names') or {}).items()}, 'own_relay': start.relay is not None,
-                'open': sorted(int(k) for k in game.get('open') or ())}
+                'open': sorted(int(k) for k in game.get('open') or ()),
+                # the slots this round plays without (their ships parked): the next round does not wait for them
+                'parked': sorted(int(k) for k in getattr(start, 'stand_in', ()) or ())}
         # A game with drop-in slots restarts as any other (10 Dec; it was never restarted: its saves were off and not
         # listed, and the master's relay did not take the word). Its next round continues the save with the same open
         # slots (next_round: players=, open=): one nobody joined is open again, one a player dropped into is theirs. The
@@ -183,8 +199,10 @@ class HostJob(netplay.Job):
         saved = (getattr(self, 'saved', None) or {}).get('names') or rejoin.get('names') or {}   # the desync save's names
         names = {int(k): v for k, v in saved.items() if str(k).isdigit()}
         opened = {int(k) for k in rejoin.get('open') or ()}   # drop-in slots nobody had: nobody to wait for
+        parked = self.parked_before()   # slots the ended round played without: nobody to wait for either
         missing = [names.get(k) or f'Player {k}' for k in range(1, players_max + 1)
-                   if k not in present and k != self.own_slot() and not (k in opened and k not in names)]
+                   if k not in present and k != self.own_slot() and k not in parked
+                   and not (k in opened and k not in names)]
         when = ('once they are back (a game with drop-in slots does not start without a returning player)' if opened
                 else 'once they are back; one not heard from is left out after 90 s')
         text = (f'Restarting after the desync: waiting for {", ".join(missing)} (the game starts by itself {when}).'
@@ -196,6 +214,7 @@ class HostJob(netplay.Job):
         """The session to host: the kit's own (a playtest kit), else one made here for the players and the start asked
         for (every player starts in that start's own ship; a story start gives each its own copy of the story)."""
         self.show('preparing', 'Getting the session ready...', progress={'what': 'session', 'done': 0.0})
+        self.after_cancelled()
         if self.request.kind == 'CONTINUE':
             return self.prepare_continue()
         own = self.flow.backend.kit_session()
@@ -226,6 +245,18 @@ class HostJob(netplay.Job):
         return self.flow.backend.host_session(total, self.session_progress, self.cancelled, open_slots=opened,
                                               base_start=start, story=story, mode=self.request.mode)
 
+    def after_cancelled(self):
+        """A host or continue cancelled just before may still be making its session (a continue's build does not stop
+        mid-way; it is kept in the kit's sessions for reuse): this one waits for it, so the two never build or replace
+        the same session at once, and a Continue of the same save then takes the kept one (lobbyfix-1)."""
+        older = getattr(self.flow, 'unwinding', None)
+        if older is None or older is self or not isinstance(older, HostJob) or not older.alive():
+            return
+        self.flow.log('netplay: the cancelled game\'s preparation is still finishing: waited for first')
+        self.show('preparing', 'Finishing the cancelled preparation first...', progress={'what': 'session', 'done': 0.0})
+        while older.alive():
+            self.sleep(netplay.COMMAND_POLL_S)
+
     def prepare_continue(self):
         """CONTINUE: the session of a game that goes on from a save of this PC (x4ls continue: every player as saved;
         no X4 runs for it). The players come back to their own slots by their chat names (slot_keys)."""
@@ -249,6 +280,7 @@ class HostJob(netplay.Job):
         self.flow.log(f'netplay: CONTINUE: this PC plays player {slot} of {saved["players"]} '
                       + {'saved': '(its own in that game, as the save records it)', 'name': '(its chat name was that player\'s)',
                          'host': '(the host\'s: the save does not say this PC was another player)', 'asked': '(asked for)'}[how])
+        self.show('preparing', *self.continue_lines(saved), progress={'what': 'session', 'done': 0.0})
         players = int(getattr(self.request, 'players', 0) or 0)
         more = bool(players) and players != saved['players']
         # 11 Dec (flexible player count): returning players may be drop-in places too (open= naming saved slots): absent
@@ -363,13 +395,69 @@ class HostJob(netplay.Job):
     def session_progress(self, done):
         self.progress('session', done)
 
+    def fingerprint(self, files):
+        """This game's prepared-game fingerprint (prepfinger.of_session), said in the log; None when it cannot be made
+        (the joiners then check against the recipe only, and say that the host sent none)."""
+        from . import prepfinger
+        try:
+            found = prepfinger.of_session(files, self.config.release)
+        except Exception as error:   # noqa: BLE001 - the game goes on; the joiners check against the recipe
+            self.flow.log(f'netplay: the prepared game\'s fingerprint could not be made: {type(error).__name__}: {error}')
+            return None
+        self.flow.log(f'netplay: prepared game {prepfinger.line(found)}')
+        return found
+
+    def say_restart(self, files):
+        """X4 closing for the session's restart (a story game needs X4 to load the extension after the DLCs) was read as
+        a crash (lobbyfix-1, 11 Dec): when X4 must close for this game, the page says so for RESTART_SAY_S first, and
+        Cancel then still keeps X4 as it is. Not in a resync's round (its own notice says X4 closes and comes back)."""
+        finder = getattr(self.flow.backend, 'restart_why', None)
+        if not callable(finder) or getattr(self.config, 'rejoin', None):
+            return
+        try:
+            why = finder(files)
+        except Exception as error:   # noqa: BLE001 - not known: the restart is said by its own log rows only
+            self.flow.log(f'netplay: whether X4 closes for the session is not known: {type(error).__name__}: {error}')
+            return
+        if not why:
+            return
+        self.flow.log(f'netplay: X4 closes once for this game ({why}): the page says so {RESTART_SAY_S} s before')
+        self.show('preparing', restart_line(self.request.kind), *RESTART_SAY_LINES,
+                  progress={'what': 'session', 'done': 1.0})
+        if self.cancelled.wait(RESTART_SAY_S):   # a Cancel now ends the job here: nothing installed, no restart
+            self.wanted()
+        self.step('X4 closes once for the session')
+
+    def continue_lines(self, saved):
+        """The page's lines while a continue is prepared: how long, and (lobbyfix-1) when X4 will close once for it after
+        that: a story game's session needs X4 started again (netlobby.LobbyGame.refusal), unless it runs one already."""
+        lines = ['Preparing the saved game: about half a minute...']
+        story = None
+        try:
+            rows = self.flow.host_starts.wait(0) if getattr(self.flow, 'host_starts', None) is not None else None
+            row = hoststarts.find(rows, saved.get('start')) if rows else None
+            story = bool(row['story']) if row else None
+        except Exception:   # noqa: BLE001 - not known: the notice before the restart says it then (say_restart)
+            story = None
+        runs = getattr(self.flow.backend, 'runs_story', None)
+        if story and not (callable(runs) and runs()) and not getattr(self.config, 'rejoin', None):
+            lines.append(STORY_CLOSE_LINE)
+        return lines
+
     def open_lobby(self, files, public):
         """The host's TCP lobby (port + 1, every interface) and the relay's allow list beside it."""
         port = self.config.port
         allow = netlan.AllowList(self.flow.backend.work_folder() / 'allow.txt')
         inbox = getattr(self.flow, 'host_inbox', None)   # the players' records (hostreports.py)
+        # The last game's lobby, still taking records: its port is this lobby's now. Every lingering lobby of this
+        # process, not only this Flow's: the round after a restart is a new Flow with a new Inbox (netlobby.run_once), and
+        # the round before's lobby, left open, took the joiners' connections beside this one (live-27 L3b1, 11 Dec).
+        from . import hostreports
+        closed = hostreports.stop_lingers()
         if inbox is not None:
-            inbox.stop_linger()   # the last game's lobby, still taking records: its port is this lobby's now
+            inbox.stop_linger()
+        if closed:
+            self.flow.log(f'netplay: the last game\'s lobby closed ({closed}): its port is this game\'s lobby now')
         try:
             lobby_host = netlan.GameHost(port, files.players, self.config.release, self.config.kit.kit_id, allow,
                                          self.flow.log, public=public, host_slot=self.own_slot())
@@ -379,6 +467,7 @@ class HostJob(netplay.Job):
         lobby_host.slot_keys = {int(k): v for k, v in self.slot_keys().items()}
         lobby_host.open_slots = frozenset(drop_in(files))   # a LAN game's drop-in slots: given after the common load's
         lobby_host.rejoin_slots = frozenset(rejoin_of(files))   # a join game: any slot joinable while it runs
+        lobby_host.prepared = getattr(self, 'prepared', None)
         if inbox is not None:   # after the game the lobby takes the players' records for a while (Inbox.linger)
             lobby_host.inbox = inbox
             self.on_end(lambda: self.flow.host_lobby_over(lobby_host))
@@ -662,6 +751,10 @@ class HostJob(netplay.Job):
             # the common load's slots (all but the drop-in ones) must be ready; the drop-in players join later
             ready = [row for row in players if not row['host'] and row['ready'] and row['slot'] not in game['open']]
             full = len(ready) == game['players_max'] - len(game['open']) - 1
+            if (not full and game.get('continued') and not game['open'] and not game.get('start_asked')
+                    and self.all_back(missing_slots(players, game['players_max'], game['open']),
+                                      all(row['ready'] for row in players if not row['host']))):
+                game['start_asked'] = True   # the round after a resync: everyone of the ended round is back and ready
             # A continued game may start without a saved player (the host's START once every player here is ready): the
             # relay stands in for that slot from tick 0, its ship stays parked (direct mode: the relay is this PC's).
             # (never with drop-in places: the relay cannot stand in for a missing player beside them, OPEN_NEEDS_ALL)
@@ -733,6 +826,27 @@ class HostJob(netplay.Job):
                 self.flow.log(f'netplay: the continued game waits for player(s) {", ".join(map(str, coming))}: their '
                               f'launcher said it is on its way back (at most {rejoin.START_HOLD_MAX_S} s after hosting)')
             return False
+        return True
+
+    def parked_before(self):
+        """The round after a restart: the slots the ended round played without (its stand-ins, their ships parked)."""
+        rejoin = getattr(self.config, 'rejoin', None)
+        if not isinstance(rejoin, dict):
+            return frozenset()
+        return frozenset(int(k) for k in rejoin.get('parked') or () if str(k).isdigit())
+
+    def all_back(self, missing, ready):
+        """The round after a restart (a resync, in place or with X4 started again): True once every player who was in the
+        ended round is back and ready, and only slots that round played without are missing: the continued game then
+        starts by itself (no Start click; those slots stay parked as before). A player of the ended round who is not
+        back keeps the rule of before (START_AFTER_S, the hold for a launcher on its way back)."""
+        parked = self.parked_before()
+        if not (parked and ready and missing and set(missing) <= parked):
+            return False
+        if not getattr(self, '_back_said', False):
+            self._back_said = True
+            self.flow.log(f'netplay: everyone of the ended round is back and ready: the continued game starts by itself '
+                          f'(slot(s) {", ".join(map(str, sorted(missing)))} stay parked, as in the round before)')
         return True
 
     def knocked_slots(self):
@@ -948,8 +1062,11 @@ class HostJob(netplay.Job):
             if pending and command is not None and command.kind == 'START':
                 command = None   # factions: a company changes hands only by the host's Allow (names-1)
             full = lobby_host.all_ready() and not pending
-            if command is None and self.start_after_due(game, lobby_host.away_rows()):
+            if command is None and self.start_after_due(game, lobby_host.away_rows(), set(lobby_host.players)):
                 command = netplay.Request('START')   # x4ls host --continue --start-after S
+            if (command is None and not full and getattr(self, 'saved', None) is not None and not opened
+                    and self.all_back(lobby_host.free_slots(), all(p.ready for p in lobby_host.players.values()))):
+                command = netplay.Request('START')   # the round after a resync: everyone of the ended round is back
             if command is not None and command.kind == 'START':
                 game['start_asked'] = True
             if full and (game.get('start_asked') or getattr(self.config, 'auto_start', False)):

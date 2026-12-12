@@ -1,6 +1,10 @@
 /* Snapshot import observation only. Saved UniverseIDs identify loaded objects;
  * runtime IDs and display codes are not portable identities. Objects created
  * after loading remain unknown. No engine registry or simulation state writes. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #define WORLD_IDENTITY_ENTRY 0x79f720u
 #define WORLD_IDENTITY_CAPACITY 4194304u /* at most half full: 2.1 million saved objects (a checkpoint at tick 1200 of the seed snapshot imports 525870) */
 #define WORLD_IDENTITY_PROBES 256u
@@ -65,7 +69,7 @@ static world_id_cache_slab *world_id_cache_here(void) {
     const LONG64 epoch=*(volatile LONG64*)&world_id_epoch,count=*(volatile LONG64*)&world_identity_count;
     if(!epoch) return NULL;
     if(slab->epoch!=epoch || slab->table!=(const void*)world_identities || slab->count!=count) {
-        if(!slab->entries) slab->entries=VirtualAlloc(NULL,sizeof(*slab->entries)*WORLD_ID_CACHE_ENTRIES,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+        if(!slab->entries) {slab->entries=VirtualAlloc(NULL,sizeof(*slab->entries)*WORLD_ID_CACHE_ENTRIES,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(slab->entries);}
         if(!slab->entries) return NULL;
         memset(slab->entries,0,sizeof(*slab->entries)*WORLD_ID_CACHE_ENTRIES);
         slab->epoch=epoch;slab->table=world_identities;slab->count=count;
@@ -191,7 +195,7 @@ static int world_identity_rev_build_locked(void) {
     for(unsigned i=0;i<WORLD_IDENTITY_CAPACITY && n<(uint64_t)count;i++)
         if(world_identities[i].runtime) {rev[n].saved=world_identities[i].saved;rev[n].runtime=world_identities[i].runtime;++n;}
     if(n) qsort(rev,n,sizeof(*rev),world_identity_rev_cmp);
-    free(world_identity_rev);world_identity_rev=rev;world_identity_rev_n=n;world_identity_rev_table=world_identities;world_identity_rev_count=count;
+    free(world_identity_rev);world_identity_rev=rev;SESSION_HEAP(world_identity_rev);world_identity_rev_n=n;world_identity_rev_table=world_identities;world_identity_rev_count=count;
     QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&f);
     InterlockedIncrement64(&world_identity_rev_builds);
     InterlockedExchange64(&world_identity_rev_build_us,f.QuadPart?(LONG64)((t1.QuadPart-t0.QuadPart)*1000000/f.QuadPart):0);
@@ -297,6 +301,7 @@ static int world_identity_install(void) {
     if(distance<INT32_MIN || distance>INT32_MAX) return 0;
     world_identities=VirtualAlloc(NULL,sizeof(*world_identities)*WORLD_IDENTITY_CAPACITY,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
     if(!world_identities) return 0;
+    SESSION_BUFFER(world_identities);   /* given back by gate.release once this copy is done (lockstep_mem_count.h) */
     if(!thunk_slot_ready(944)) return 0;
     memcpy(&world_identity_original_word,X4P(WORLD_IDENTITY_ENTRY),8);world_identity_patched_word=world_identity_original_word;
     unsigned char *patch=(unsigned char*)&world_identity_patched_word;patch[0]=0xe9;int32_t rel=(int32_t)distance;memcpy(patch+1,&rel,4);

@@ -71,6 +71,7 @@
 #include "test_lockstep_ui_keys.h"
 #include "test_lockstep_mass_traffic.h"
 #include "test_lockstep_player_gone.h"
+#include "test_lockstep_id_maps.h"
 #include "test_lockstep_image_restore.h"
 #include "test_lockstep_leave.h"
 #include "test_lockstep_step_watch.h"
@@ -97,6 +98,8 @@
 #include "test_lockstep_scope_flags.h"
 #include "test_lockstep_traffic_signal.h"
 #include "test_lockstep_physics_calls.h"
+#include "test_lockstep_damage_ring.h"
+#include "test_lockstep_desync_rings.h"
 #include "test_lockstep_radar_walk.h"
 #include "test_lockstep_texture_find.h"
 #include "test_lockstep_worker_layout.h"
@@ -1316,7 +1319,7 @@ __attribute__((noinline,optnone)) int main(int argc,char **argv) {
     lookahead_redundant=0;   /* the wire tests count every datagram; the redundancy has its own test (test_lookahead_wait) */
     if(argc==2) x4_select_file(argv[1]);   /* the build of the image the native checks read (lockstep_builds.h) */
     test_build_map();
-    if(argc==2) {test_solver_native_image(argv[1]);test_registry_md_native_image(argv[1]);test_request_native_image(argv[1]);test_registry_origin_native_image(argv[1]);test_event_order_native_image(argv[1]);test_render_rng_native_image(argv[1]);test_fo_native_image(argv[1]);test_pilot_native_image(argv[1]);test_pilot_native_controls_image(argv[1]);test_pilot_stock_image(argv[1]);test_input_feedback_image(argv[1]);test_virtual_players_image(argv[1]);test_mdt_native_image(argv[1]);test_mdr_native_image(argv[1]);test_region_rng_native_image(argv[1]);test_created_native_image(argv[1]);test_bullet_cadence_native_image(argv[1]);test_speak_timer_native_image(argv[1]);test_speech_clock_native_image(argv[1]);test_shield_canonical_native_image(argv[1]);test_nav_cadence_native_image(argv[1]);test_nav_player_native_image(argv[1]);test_command_order_native_image(argv[1]);test_region_camera_native_image(argv[1]);test_weapon_fire_native_image(argv[1]);test_motion_watch_native_image(argv[1]);test_wreck_watch_native_image(argv[1]);test_view_points_native_image(argv[1]);test_camera_offset_native_image(argv[1]);test_mass_traffic_native_image(argv[1]);test_predict_native_image(argv[1]);test_spawn_rng_native_image(argv[1]);test_hitn_native_image(argv[1]);test_pfire_native_image(argv[1]);test_gdl_native_image(argv[1]);test_ship_sound_native_image(argv[1]);test_physics_trace_native_image(argv[1]);test_body_order_native_image(argv[1]);test_shape_order_native_image(argv[1]);test_character_play_native_image(argv[1]);test_player_timer_native_image(argv[1]);test_hazard_check_native_image(argv[1]);test_engine_rng_native_image(argv[1]);test_nav_octree_native_image(argv[1]);test_nav_mesh_native_image(argv[1]);test_warp_rng_native_image(argv[1]);test_transition_rows_native_image(argv[1]);test_tempzone_order_native_image(argv[1]);test_gravidar_posts_native_image(argv[1]);test_event_rng_native_image(argv[1]);test_build_rng_native_image(argv[1]);test_ui_cargo_native_image(argv[1]);test_supply_rows_native_image(argv[1]);test_ui_lazy_native_image(argv[1]);test_gravidar_wide_native_image(argv[1]);test_portable_math_native_image(argv[1]);test_exact_reciprocal_native_image(argv[1]);test_fp_env_native_image(argv[1]);test_tick_native_image(argv[1]);test_tick_rate_native_image(argv[1]);test_path_budget_native_image(argv[1]);test_scope_flags_native_image(argv[1]);test_traffic_signal_native_image(argv[1]);test_physics_calls_native_image(argv[1]);test_radar_walk_native_image(argv[1]);test_texture_find_native_image(argv[1]);test_worker_layout_native_image(argv[1]);test_contact_orient_native_image(argv[1]);test_decimal_native_image(argv[1]);test_supply_wants_native_image(argv[1]);test_loadout_order_native_image(argv[1]);test_order_canon_native_image(argv[1]);test_pick_order_native_image(argv[1]);test_macro_arena_native_image(argv[1]);test_build_rows_native_image(argv[1]);test_economy_load_native_image(argv[1]);test_load_steer_native_image(argv[1]);test_load_keys_native_image(argv[1]);test_patk_native_image(argv[1]);test_pilot_slots_image(argv[1]);test_pilot_room_attention_image(argv[1]);test_pilot_eye_image(argv[1]);test_pilot_walk_camera_image(argv[1]);test_pilot_hud_zone_image(argv[1]);test_pilot_transit_image(argv[1]);test_highway_players_image(argv[1]);test_pilot_travel_image(argv[1]);test_ship_bodies_image(argv[1]);test_gate_sweep_image(argv[1]);test_path_parallel_image(argv[1]);test_gravidar_players_image(argv[1]);test_turret_assist_image(argv[1]);test_turret_boot_image(argv[1]);test_dock_store_image(argv[1]);test_hud_weapons_image(argv[1]);test_pilot_bomb_image(argv[1]);test_anim_clock_image(argv[1]);test_anim_load_image(argv[1]);test_ship_ml_image(argv[1]);test_cover_slots_image(argv[1]);test_pilot_foot_image(argv[1]);test_present_rng_image(argv[1]);test_player_gone_image(argv[1]);}
+    if(argc==2) {test_solver_native_image(argv[1]);test_registry_md_native_image(argv[1]);test_request_native_image(argv[1]);test_registry_origin_native_image(argv[1]);test_event_order_native_image(argv[1]);test_render_rng_native_image(argv[1]);test_fo_native_image(argv[1]);test_pilot_native_image(argv[1]);test_pilot_native_controls_image(argv[1]);test_pilot_stock_image(argv[1]);test_input_feedback_image(argv[1]);test_virtual_players_image(argv[1]);test_mdt_native_image(argv[1]);test_mdr_native_image(argv[1]);test_region_rng_native_image(argv[1]);test_created_native_image(argv[1]);test_bullet_cadence_native_image(argv[1]);test_speak_timer_native_image(argv[1]);test_speech_clock_native_image(argv[1]);test_shield_canonical_native_image(argv[1]);test_nav_cadence_native_image(argv[1]);test_nav_player_native_image(argv[1]);test_command_order_native_image(argv[1]);test_region_camera_native_image(argv[1]);test_weapon_fire_native_image(argv[1]);test_motion_watch_native_image(argv[1]);test_wreck_watch_native_image(argv[1]);test_view_points_native_image(argv[1]);test_camera_offset_native_image(argv[1]);test_mass_traffic_native_image(argv[1]);test_predict_native_image(argv[1]);test_spawn_rng_native_image(argv[1]);test_hitn_native_image(argv[1]);test_pfire_native_image(argv[1]);test_gdl_native_image(argv[1]);test_ship_sound_native_image(argv[1]);test_physics_trace_native_image(argv[1]);test_body_order_native_image(argv[1]);test_shape_order_native_image(argv[1]);test_character_play_native_image(argv[1]);test_player_timer_native_image(argv[1]);test_hazard_check_native_image(argv[1]);test_engine_rng_native_image(argv[1]);test_nav_octree_native_image(argv[1]);test_nav_mesh_native_image(argv[1]);test_warp_rng_native_image(argv[1]);test_transition_rows_native_image(argv[1]);test_tempzone_order_native_image(argv[1]);test_gravidar_posts_native_image(argv[1]);test_event_rng_native_image(argv[1]);test_build_rng_native_image(argv[1]);test_ui_cargo_native_image(argv[1]);test_supply_rows_native_image(argv[1]);test_ui_lazy_native_image(argv[1]);test_gravidar_wide_native_image(argv[1]);test_portable_math_native_image(argv[1]);test_exact_reciprocal_native_image(argv[1]);test_fp_env_native_image(argv[1]);test_tick_native_image(argv[1]);test_tick_rate_native_image(argv[1]);test_path_budget_native_image(argv[1]);test_scope_flags_native_image(argv[1]);test_traffic_signal_native_image(argv[1]);test_physics_calls_native_image(argv[1]);test_damage_ring_native_image(argv[1]);test_radar_walk_native_image(argv[1]);test_texture_find_native_image(argv[1]);test_worker_layout_native_image(argv[1]);test_contact_orient_native_image(argv[1]);test_decimal_native_image(argv[1]);test_supply_wants_native_image(argv[1]);test_loadout_order_native_image(argv[1]);test_order_canon_native_image(argv[1]);test_pick_order_native_image(argv[1]);test_macro_arena_native_image(argv[1]);test_build_rows_native_image(argv[1]);test_economy_load_native_image(argv[1]);test_load_steer_native_image(argv[1]);test_load_keys_native_image(argv[1]);test_patk_native_image(argv[1]);test_pilot_slots_image(argv[1]);test_pilot_room_attention_image(argv[1]);test_pilot_eye_image(argv[1]);test_pilot_walk_camera_image(argv[1]);test_pilot_hud_zone_image(argv[1]);test_pilot_transit_image(argv[1]);test_highway_players_image(argv[1]);test_pilot_travel_image(argv[1]);test_ship_bodies_image(argv[1]);test_gate_sweep_image(argv[1]);test_path_parallel_image(argv[1]);test_gravidar_players_image(argv[1]);test_turret_assist_image(argv[1]);test_turret_boot_image(argv[1]);test_dock_store_image(argv[1]);test_hud_weapons_image(argv[1]);test_pilot_bomb_image(argv[1]);test_anim_clock_image(argv[1]);test_anim_load_image(argv[1]);test_ship_ml_image(argv[1]);test_cover_slots_image(argv[1]);test_pilot_foot_image(argv[1]);test_present_rng_image(argv[1]);test_player_gone_image(argv[1]);test_id_maps_image(argv[1]);}
     if(argc==2) test_path_stamp_image(argv[1]);
     if(argc==2) {test_wq_image_path=argv[1];test_wq_image_build=x4_build;}
     if(argc==2) test_runtime_ids_native_image(argv[1]);
@@ -1391,6 +1394,7 @@ __attribute__((noinline,optnone)) int main(int argc,char **argv) {
     if(argc==2) test_unwind_native_image(argv[1]);
     x4_build=0;   /* the synthetic tests below build 9.00's layout; the image tests select the image's build (test_wq_build_enter) */
     test_mem_count();
+    test_mem_session_release();
     test_code_protect();
     test_registry_md_options();
     test_player_authority();
@@ -1416,6 +1420,7 @@ __attribute__((noinline,optnone)) int main(int argc,char **argv) {
     assert(boot_next(2,1)==2 && boot_next(2,0)==3 && boot_next(3,1)==3);
     image=VirtualAlloc(NULL,0x6fa9000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
     assert(image);test_status_row();   /* first: the modules as the program starts them */
+    test_desync_rings();
     test_crowd_watch();
     test_pilot_foot_agent();
     test_solver_abi(NULL);test_solver_observation();test_request_observation();
@@ -1542,6 +1547,7 @@ __attribute__((noinline,optnone)) int main(int argc,char **argv) {
     test_mass_traffic_quit();
     test_closed_window();
     test_player_gone();
+    test_id_maps();
     test_leave();
     test_step_watch();
     test_mass_traffic_pose();
@@ -1679,6 +1685,7 @@ __attribute__((noinline,optnone)) int main(int argc,char **argv) {
     test_pdeath_cause();
     test_psuit_slots();
     test_pvehk_menu_conversation();
+    test_pvehk_menu_undock();
     test_pilot_room_attention();
     test_pilot_slots_post();
     test_pilot_join_players();

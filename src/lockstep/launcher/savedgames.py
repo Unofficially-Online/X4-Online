@@ -40,6 +40,9 @@ NAME_BYTES = 40
 SIDECAR_FORMAT = 'X4LAN_MILESTONE_SAVE_1'
 KINDS = ('periodic', 'player', 'milestone')
 KEY_PREFIX = 'x4online-slot-name|'
+# The saves the game makes by itself on a person's save path (the sidecar's save_file): the split's, the host left, the
+# long game's (native_gate_probe.lua M.AUTO_SAVES); every other 'player' save is one a player asked for.
+AUTO_SAVES = ('desync', 'hostleft', 'long')
 
 
 def clean(text, limit=NAME_BYTES):
@@ -159,8 +162,13 @@ def entry(sidecar, save=None):
     # the collecting client, which is the lane's number in a netplay game)
     own = game.get('slot') if type(game.get('slot')) is int else None
     kind = data['kind']
+    by = None
     if kind == 'player':
         label = clean(data.get('save_name') or 'Saved game')
+        asked = data.get('asked_by')
+        # a person's save (not one the game made by itself): who pressed Save, as every player's list says it (saves-1)
+        if type(asked) is int and 1 <= asked <= 8 and data.get('save_file') not in AUTO_SAVES:
+            by = asked
     elif kind == 'milestone':
         label = clean(data.get('title') or data.get('name') or 'Milestone', 80)
     else:
@@ -169,7 +177,7 @@ def entry(sidecar, save=None):
             'game': game_id, 'game_name': clean(game.get('name')), 'start': str(session.get('base_start') or ''),
             'mode': session.get('mode') if session.get('mode') in ('coop', 'factions') else 'coop',
             'players': int(session['players']) - len(left_out), 'left_out': left_out, 'names': names, 'tick': int(data.get('tick') or 0),
-            'own_slot': own if own and 1 <= own <= 8 else None,
+            'own_slot': own if own and 1 <= own <= 8 else None, 'by': by,
             'played_s': int(played / hz), 'saved_at': collected_time(data, sidecar)}
 
 
@@ -318,8 +326,10 @@ def save_row(e, own_name='', now=None):
     """One save as the page offers it in its game's list (and x4ls saved-games --all prints it): the id CONTINUE takes,
     its kind (periodic: an autosave, player: a named save, milestone), its name, its players, when it was saved (date:
     2026-12-01 21:40; when: "Today 21:40", when_text), the game time played until it, and the note of match_note for
-    this save's names."""
-    return {'id': e['id'], 'kind': e['kind'], 'save': clean(e['label'], 80), 'players': e['players'],
+    this save's names. by: who saved it, for a save a player asked for ("Ana", "Player 2"; '' for the game's own saves)."""
+    by = e.get('by')
+    by_text = (e['names'].get(by) or f'Player {by}') if type(by) is int else ''
+    return {'id': e['id'], 'kind': e['kind'], 'save': clean(e['label'], 80), 'by': by_text, 'players': e['players'],
             'names': players_text(e), 'date': time.strftime('%Y-%m-%d %H:%M', time.localtime(e['saved_at'])),
             'when': when_text(e['saved_at'], now), 'played': played_text(e['played_s']),
             'note': match_note(e['names'], own_name, e['players'], e.get('own_slot')), 'slot': own_slot(e, own_name)[0]}

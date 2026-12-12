@@ -174,7 +174,7 @@ static int br_arm(void) {
     if(!stats.active || !boot_mode || boot_phase || stats.issued || GetCurrentThreadId()!=ui_thread) return 0;
     for(unsigned i=0;i<BR_SITES;i++) if(br_state(i)!=0) {br_stage="pins";return 0;}
     if(!br_pins()) {br_stage="pins";return 0;}
-    if(!br_ring) br_ring=VirtualAlloc(NULL,sizeof(br_row_t)*BR_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!br_ring) {br_ring=VirtualAlloc(NULL,sizeof(br_row_t)*BR_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(br_ring);}
     if(!br_page) br_page=br_alloc_page();
     if(!br_ring || !br_page) {br_stage="page";return 0;}
     DWORD old,ignored;if(!VirtualProtect(br_page,0x1000,PAGE_READWRITE,&old)) {br_stage="page";return 0;}

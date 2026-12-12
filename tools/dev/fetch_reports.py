@@ -367,7 +367,7 @@ def summary(folder, out=print):
     logs_summary(folder, out)
 
 
-CENSUS_HEAD = re.compile(r'WORLD_RECORD_1 tick=(\d+) ')
+CENSUS_HEAD = re.compile(r'WORLD_RECORD_[12] tick=(\d+) ')
 
 
 def census_in(folder):
@@ -440,9 +440,11 @@ def compare_sides(sides, out=print, x4=None, limit=12):
                f'roots {", ".join(split["roots"]) or "-"}, {len(split["objects"])} object(s)'))
         if split is not None:
             names = tool.class_names(x4, {o[2] for o in split['objects'][:limit]}) if x4 else {}
-            for saved, side, kind, parent, domains in split['objects'][:limit]:
+            for saved, side, kind, parent, domains, *raw in split['objects'][:limit]:
                 out(f'  {saved} {names.get(kind, kind)} parent {parent} {"/".join(domains)}'
                     + ('' if side == 'both' else f' (changed on slot {first if side == "a" else other} only)'))
+                for field, (p, q) in ((raw[0] if raw else None) or {}).items():   # record 2: the two numbers
+                    out(f'      {field}: slot {first} {tool.raw_value(p)}, slot {other} {tool.raw_value(q)}')
     return found
 
 

@@ -153,6 +153,12 @@ static void test_speech_local(void) {
         mpp_depth1=1;spl_queue_note(data);assert(spl_speaker_owner(data)==1);mpp_depth1=0;            /* a cue of slot 1's own */
         {const int st=0;memcpy(data+0x10,&st,4);memset(spl_speakers,0,sizeof(spl_speakers));            /* slot 2's scope, no cue of its own: its line */
          pstk_scope_slot=2;mpp_depth=0;spl_queue_note(data);assert(spl_speaker_owner(data)==2);pstk_scope_slot=0;}
+        /* a conversation of player 3's (an MD start it owns): its lines in no frame are player 3's; slot 1's owns none */
+        {const int st=0;memcpy(data+0x10,&st,4);const int armed=cvo_armed;const unsigned talk=cvo_owner;memset(spl_speakers,0,sizeof(spl_speakers));
+         cvo_armed=1;cvo_owner=3;spl_queue_note(data);assert(spl_speaker_owner(data)==3);
+         memset(spl_speakers,0,sizeof(spl_speakers));cvo_owner=1;spl_queue_note(data);assert(!spl_speaker_owner(data));
+         cvo_owner=3;pstk_scope_slot=2;spl_queue_note(data);assert(spl_speaker_owner(data)==2);pstk_scope_slot=0;   /* a scope first */
+         cvo_armed=armed;cvo_owner=talk;}
         memset(spl_speakers,0,sizeof(spl_speakers));spl_speaker_note(id,3,SPL_KIND_READOUT);spl_queue_note(data);assert(spl_speaker_owner(data)==3);
         /* A player's conversation (spl_conv_note): the person it comms answers on that player's client, also from the shared
          * section handler's requests in nobody's frame while it is silent (the conversation's lines, 7 Dec: player 2's reply

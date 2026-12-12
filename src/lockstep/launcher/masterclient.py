@@ -409,11 +409,18 @@ class MasterClient:
             raise MasterError('bad_code', 'That is not a join code (8 letters and digits, like K7QX-3FNA).', 0)
         return self._call('GET', f'/codes/{_segment(normalized)}')
 
-    def join(self, game_id, release, code=None, name_key=None, name=''):
+    def join(self, game_id, release, code=None, name_key=None, name='', launcher='', beat_s=None):
         """{ticket, slot, files: {name: {size, sha256}}}; 409 incompatible / full / started. name_key: the key of this
         player's chat name (savedgames.name_key): a continued game gives it the slot it had, when that one is free.
-        name: the chat name itself, shown in every player's lobby (9 Dec; an older master ignores it)."""
+        name: the chat name itself, shown in every player's lobby (9 Dec; an older master ignores it).
+        launcher: this launcher's id (netplay.Flow.launcher_id): a join of it retakes a slot an earlier join of it holds;
+        beat_s: its heartbeat period before its ready (a master frees a silent joiner's slot after 3 missed beats);
+        an older master ignores both (lobbyfix-3, 12 Dec)."""
         body = {'release': release}
+        if launcher:
+            body['launcher'] = launcher
+        if beat_s:
+            body['beat_s'] = beat_s
         if code is not None:
             body['code'] = normalize_code(code) or code
         if name_key:

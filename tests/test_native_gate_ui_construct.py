@@ -66,7 +66,7 @@ class ClaimTests(unittest.TestCase):
         names = {c['name']: c for c in uib.claims()}
         plan, cancel = names['SetConstructionSequenceFromConstructionMap'], names['CancelConstruction']
         self.assertEqual((plan['spec'], plan['ret'], plan['pred'], plan['family']), ('IQ', 'VOID', 'VOID', 'build'))
-        self.assertEqual((cancel['spec'], cancel['ret'], cancel['pred'], cancel['family']), ('Iu', 'BOOL', 'TRUE', 'build'))
+        self.assertEqual((cancel['spec'], cancel['ret'], cancel['pred'], cancel['family']), ('IK', 'BOOL', 'TRUE', 'build'))
         for name in ('SetConstructionSequenceFromConstructionMap', 'CancelConstruction', 'CancelPlayerInvolvedTradeDeal'):
             self.assertEqual(inv.INVENTORY[('ffi', name)], ('ffi', 'build', 0), name)
             self.assertRegex(TABLE_H, r'\{"' + name + r'",0x[0-9a-f]+u,UIGUARD_FFI,UIGUARD_G_BUILD,0u,')

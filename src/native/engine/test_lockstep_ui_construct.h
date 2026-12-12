@@ -6,14 +6,14 @@
  * X4's constructor seeing the same source sequence, validity and delete, the answer), base/plot/owner/macro skips, factions
  * mode (slot 2 in its faction scope with the trade family, refused without it; the plot's faction ID; scoped money), a
  * cancelled construction, a scripted plan, and the construction ID counter kept canonical. The image test: the pins. */
-static __attribute__((aligned(16))) unsigned char tco_obj[8][0x200];   /* runtime 0x9001..0x9008 */
+static __attribute__((aligned(16))) unsigned char tco_obj[8][0xc00];   /* runtime 0x9001..0x9008 (0xc00: a container's build tasks at +0xa68) */
 static unsigned char tco_container[8],tco_parent[8];
 static void *tco_owner_of[8],*tco_planned[8];
 static unsigned char tco_faction[2][0x400];
 static void *tco_vtable[720],*tco_iface[1];
 static unsigned tco_destroyed,tco_deleted;
 static unsigned char tco_db_marker[16];
-static unsigned tco_index(const void *o) {return (unsigned)(((const unsigned char*)o-tco_obj[0])/0x200);}
+static unsigned tco_index(const void *o) {return (unsigned)(((const unsigned char*)o-tco_obj[0])/sizeof(tco_obj[0]));}
 static unsigned char tco_is_class(void *o,unsigned k) {return k==0x62 && tco_container[tco_index(o)];}
 static unsigned char tco_is_derived(void *o,unsigned k) {return k==0x6f && tco_parent[tco_index(o)];}
 static void *tco_planned_of(void *o) {return tco_planned[tco_index(o)];}
@@ -140,8 +140,9 @@ static void *tco_build_task(void *task,void **container,void **parent,void *fact
 static float tco_plot[6]={8000,8000,8000,0,0,0};
 static void *tco_plot_size(void *out,uint64_t station) {assert(station==0x9001 || station==0x9002);memcpy(out,tco_plot,12);return out;}
 static void *tco_plot_center(void *out,uint64_t station) {assert(station==0x9001 || station==0x9002);memcpy(out,tco_plot+3,12);return out;}
+static void *tco_task_block;   /* station A's build task lists (+0xa68), NULL none */
 static void tco_objects(void) {
-    memset(tco_obj,0,sizeof(tco_obj));void *vt=tco_vtable,*iface=tco_iface;
+    memset(tco_obj,0,sizeof(tco_obj));memcpy(tco_obj[0]+UIBUILD_TASKS,&tco_task_block,8);void *vt=tco_vtable,*iface=tco_iface;
     for(unsigned i=0;i<8;i++) {LONG count=5,state=2;memcpy(tco_obj[i],&vt,8);memcpy(tco_obj[i]+0x38,&iface,8);memcpy(tco_obj[i]+0x40,&count,4);memcpy(tco_obj[i]+0x44,&state,4);}
     /* 0x9001 station A (player), 0x9002 station B (x4lan_player2), 0x9003 build context -> 0x9004 -> 0x9005 (the build
      * parent), 0x9006 slot 1's ship (player), 0x9007 slot 2's ship (x4lan_player2) */
@@ -245,11 +246,29 @@ static void test_ui_construct(void) {
      assert(strstr(rows,UIBUILD_PLAN_CLAIM":holomap") && strstr(rows,UIBUILD_PLAN_CLAIM":macro") && strstr(rows,UIBUILD_PLAN_CLAIM":connection") &&
          strstr(rows,UIBUILD_PLAN_CLAIM":order") && strstr(rows,UIBUILD_PLAN_CLAIM":owner"));
      assert(uicons_refused==5 && !strcmp(uicons_last_why,"owner"));}
-    /* ---- a cancelled construction: captured, answered true, X4's function with the same task ID at the apply ---- */
-    tub_reset_counts();
-    assert(((unsigned char(*)(uint64_t,uint64_t))tub_entry("CancelConstruction"))(0x9001,0x1234567890ULL)==1 && !tub_calls[cancel_claim]);
-    tub_capture_phase(0);assert(uibuild_flush("test"));tub_take_queue();
-    assert(tco_apply(1,606)==1 && tub_calls[cancel_claim]==1 && !strcmp(tub_seen[cancel_claim],"9001;1234567890;") && strstr(tub_rows,"CancelConstruction=1|done|"));
+    /* ---- a cancelled construction: captured by the task's place in the container's lists (queued +0, in progress +0x18
+     * of the block at +0xa68), answered true; the apply hands X4's function the ID at that place on its own client ---- */
+    {static uint64_t queued[2],running[3];static __attribute__((aligned(16))) unsigned char tasks[0x30];
+     uint64_t *v[4]={queued,queued+2,running,running+3};memcpy(tasks,v,16);memcpy(tasks+0x18,v+2,16);
+     tco_task_block=tasks;memcpy(tco_obj[0]+UIBUILD_TASKS,&tco_task_block,8);
+     queued[0]=0x11;queued[1]=0x22;running[0]=0x33;running[1]=0x1234567890ULL;running[2]=0x44;
+     tub_reset_counts();
+     assert(((unsigned char(*)(uint64_t,uint64_t))tub_entry("CancelConstruction"))(0x9001,0x1234567890ULL)==1 && !tub_calls[cancel_claim]);
+     /* a task this container does not list: refused at the capture, nothing anywhere */
+     {char rows[512];const unsigned before=uibuild_open_records;
+      ((unsigned char(*)(uint64_t,uint64_t))tub_entry("CancelConstruction"))(0x9001,0x5555ULL);assert(uibuild_open_records==before);
+      assert(uibuild_refusals_text(rows,sizeof(rows)) && strstr(rows,"CancelConstruction:task"));}
+     tub_capture_phase(0);assert(uibuild_flush("test"));tub_take_queue();
+     /* the other client's X4 gave the same task another ID (another process's order map): its own ID is cancelled */
+     running[1]=0x8342cULL;
+     assert(tco_apply(1,606)==1 && tub_calls[cancel_claim]==1 && !strcmp(tub_seen[cancel_claim],"9001;8342c;") && strstr(tub_rows,"CancelConstruction=1|done|"));
+     /* gone there (the list shorter): skipped on that client as gone, X4's function not called */
+     tub_capture_phase(1);
+     assert(((unsigned char(*)(uint64_t,uint64_t))tub_entry("CancelConstruction"))(0x9001,0x44ULL)==1);
+     tub_capture_phase(0);assert(uibuild_flush("test"));tub_take_queue();
+     memcpy(tasks+0x18+8,&v[2],8);tub_calls[cancel_claim]=0;   /* in progress: empty */
+     assert(tco_apply(1,607)==1 && !tub_calls[cancel_claim] && strstr(tub_rows,"CancelConstruction skipped=gone"));
+     tco_task_block=NULL;memcpy(tco_obj[0]+UIBUILD_TASKS,&tco_task_block,8);}
     /* ---- factions mode, slot 2: refused without the trade family's scope; with it, the slot's own station in its scope ---- */
     uibuild_factions=1;pstk_capture_slot=2;tub_capture_phase(1);
     commit(0x9002,0x7777);assert(!uibuild_open_records);

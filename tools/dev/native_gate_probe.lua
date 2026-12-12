@@ -280,6 +280,11 @@ if cfg.native_gate_again and gate.spent and gate.spent()==1 then
    if prev.again_values then
     DebugError('[X4LAN] NATIVE_GATE AGAIN values copy='..(n-1)..' '..tostring(prev.again_values()))
    end
+   -- The finished copy's session buffers back to Windows (the census, identity and created tables: ~0.55 GB at 540,000
+   -- objects; each in-place round kept the last round's, norestart-14); refused while any of its hooks or threads remain.
+   if prev.release and cfg.native_gate_again_release~=false then
+    DebugError('[X4LAN] NATIVE_GATE AGAIN release copy='..(n-1)..' '..tostring(prev.release()))
+   end
   end
   local open=package.loadlib('./extensions/x4_lan_lab/native/x4lan_gate_64_'..n..'.dll','luaopen_x4lan_gate')
   local copy=open and open()
@@ -1031,6 +1036,11 @@ do
   w[1]>=1 and w[1]<=w[2] and cfg.native_gate_world_hash_stride and type(cfg.native_gate_world_hash_watch)=='table' and
   #cfg.native_gate_world_hash_watch>=1 and type(gate.world_health)=='function'),
   'native_gate_world_health_ticks must be {first,last} ticks 1 <= first <= last, with a world hash stride, a watch list and gate.world_health')
+ local h=cfg.native_gate_health_watch   -- diagnostic: hull/shield write watches with the writer (Windows gate)
+ assert(h==nil or (type(h)=='table' and #h==2 and type(h[1])=='number' and type(h[2])=='number' and h[1]%1==0 and h[2]%1==0 and
+  h[1]>=1 and h[1]<h[2] and h[2]-h[1]<=1800 and cfg.native_gate_world_hash_stride and type(cfg.native_gate_world_hash_watch)=='table' and
+  #cfg.native_gate_world_hash_watch>=1 and type(gate.health_watch)=='function'),
+  'native_gate_health_watch must be {first,last} ticks 1 <= first < last <= first+1800, with a world hash stride, a watch list and gate.health_watch')
 end
 -- FR29b (DEFAULT OFF, read-only): native_gate_fp_attack_capture = {first,last} records the out-of-sight attack computation
 -- (get_attackstrength, its weapon loop, per-weapon damage, damage adds, RNG draws, distances, apply_attackstrength's
@@ -1153,7 +1163,9 @@ local native_owned=false -- Successful boot/start owns cleanup before adapters c
 -- (ACTOR, FLIGHT, ...), every row the frame drains (MOTION_WATCH/ORDER/TARGET/EVENT/REFRESH, ...) and
 -- the module statuses. reg-tour18w (stride 60, window 2460..2480) held them and kept only 2460 and the
 -- last 16 ticks before the stop, so the ticks where actor 9 parted were missing. No window, no change.
-local ticklog={stride=cfg.native_gate_status_stride,keep=16,ring={},window=cfg.native_gate_trace_window}
+local ticklog={stride=cfg.native_gate_status_stride,keep=16,ring={},window=cfg.native_gate_trace_window,
+ -- X4's Load game in a session (menu or key): what a player is told (saves-1: where the game's saves are)
+ LOAD_OFF='loading a saved game is off during a multiplayer game: its saves are on the Multiplayer page (Continue a game)'}
 assert(cfg.native_gate_world_pages_window==nil or (type(cfg.native_gate_world_pages_window)=='table' and
  type(cfg.native_gate_world_pages_window[1])=='number' and type(cfg.native_gate_world_pages_window[2])=='number' and
  cfg.native_gate_world_pages_window[1]<=cfg.native_gate_world_pages_window[2]),'native_gate_world_pages_window must be {first,last} ticks')
@@ -1328,6 +1340,9 @@ function ticklog.watch_statuses(tick)
  -- the superhighway players' status (camera_local=: where a client's own camera would have judged a highway's rider
  -- differently, soakdesync-7): a row every 600 ticks
  if cfg.native_gate_highway_players and gate.highway_players_status and ticklog.due(tick,600) then ticklog.status('HIGHWAY_PLAYERS',tick,gate.highway_players_status) end
+ -- the engine refresh's keyed draws (attach=<installed>/<stage>/<calls>: the chain's first event, desync-8): a row at tick 1 and every 600
+ if cfg.native_gate_engine_refresh_rng and gate.engine_refresh_rng_status and (tick==1 or ticklog.due(tick,600)) then
+  ticklog.status('ENGINE_REFRESH_RNG',tick,gate.engine_refresh_rng_status) end
  ticklog.tick_rate(tick)
  if not ticklog.watcher or not ticklog.due(tick,600) then return end
  for _,w in ipairs(ticklog.watched) do
@@ -1422,7 +1437,7 @@ end
 -- .body_before steps before it (the gate's ring of 262,144 answers, lockstep_move_rng.h), and its frame rate and
 -- whether its window was in front (RENDER_FRAMES). CHARACTER_PLAY_ROW and the census records are in the log already.
 -- tools/dev/desync_explain.py reads two PCs' logs and names the part, the object and the likely cause.
-ticklog.DESYNC={parts=600,after=120,body_before=150,body_max=25000}   -- fields, not locals: the chunk's local and upvalue limits
+ticklog.DESYNC={parts=600,after=120,body_before=150,body_max=25000,first_whole=10}   -- fields, not locals: the chunk's local and upvalue limits
 function ticklog.desync_parts(tick,row,pilot)
  local r=ticklog.parts_ring
  if not r then r={};ticklog.parts_ring=r end
@@ -1588,7 +1603,25 @@ function ticklog.desync_record(first)
   local ok,st=pcall(gate.render_frames_status)
   if ok and st then rows[#rows+1]='DESYNC_RENDER first='..first..' '..tostring(st) end
  end
+ -- The desync rings (lockstep_desync_rings.h): the event order's and the view points' newest rows beside the log.
+ for _,ring in ipairs({{ticklog.event_ring,'event'},{ticklog.view_ring,'view'}}) do
+  if ring[1] then
+   local ok,row,why=pcall(gate.rows_dump,ring[2],savepath:gsub('/save$','')..'/x4lan-'..ring[2]..'-ring.txt')
+   rows[#rows+1]='DESYNC_RING first='..first..' kind='..ring[2]..' '..(ok and row and tostring(row) or ok and tostring(why) or 'error='..tostring(row))
+  end
+ end
+ -- The damage ring (lockstep_damage_ring.h): its rings into x4lan-damage-ring.txt beside the log, for the desync report.
+ if ticklog.damage_ring and gate.damage_ring_dump then
+  local ok,row,why=pcall(gate.damage_ring_dump)
+  rows[#rows+1]='DESYNC_DAMAGE_RING first='..first..' '..(ok and row and tostring(row) or ok and tostring(why) or 'error='..tostring(row))
+ end
  ticklog.emit(rows)
+ -- A split at an early step (a continue's loads apart, 11 Dec): the census of tick 1 whole on this PC (x4lan-census-f.txt), so two
+ -- PCs' files name the object one load made and the other did not (lockstep_world_hash.h world_record_first_whole).
+ if first<=ticklog.DESYNC.first_whole and cfg.native_gate_world_record and gate.world_record_first_whole then
+  local ok,row,why=pcall(gate.world_record_first_whole)
+  ticklog.write('DESYNC_CENSUS_FIRST first='..first..' '..(ok and row and tostring(row) or 'refused='..tostring(ok and why or row)))
+ end
  if ticklog.rid_ring_live() then ticklog.emit(ticklog.desync_rid_rows(first)) end
  if ticklog.motion_on then
   local now=math.max(ticklog.last or 0,ticklog.motion_tick or 0,first)   -- the newest step the gate's ring holds
@@ -1710,6 +1743,7 @@ function ticklog.unwind(tick)
  if ticklog.traffic_keep then ticklog.status('TRAFFIC_KEEP',tick,gate.traffic_keep_status,'traffic keep status unavailable') end
  if ticklog.cpu_home then ticklog.status('CPU_HOME',tick,gate.cpu_home_status,'cpu home status unavailable') end
  if ticklog.physics_calls then ticklog.status('PHYSICS_CALLS',tick,gate.physics_calls_status,'physics calls status unavailable') end
+ if ticklog.damage_ring then ticklog.status('DAMAGE_RING',tick,gate.damage_ring_status,'damage ring status unavailable') end
  if ticklog.radar_walk then ticklog.status('RADAR_WALK',tick,gate.radar_walk_status,'radar walk status unavailable') end
  if ticklog.texture_find then ticklog.status('TEXTURE_FIND',tick,gate.texture_find_status,'texture find status unavailable') end
  if not (cfg.native_gate_unwind_compare or (gate.unwind_fast and gate.unwind_status)) then return end
@@ -1800,7 +1834,21 @@ function ticklog.arm_texture_find()
  log('TEXTURE_FIND_ARMED ok='..tostring(ok)..' '..tostring(gate.texture_find_status and gate.texture_find_status()))
  if not ok then log('ERROR TEXTURE_FIND_REFUSED '..tostring(gate.texture_find_status and gate.texture_find_status())..' (X4 searches as before)') end
 end
+-- native_gate_damage_ring (lockstep_damage_ring.h, ON BY DEFAULT, observe only): every call of X4's ApplyDamage passes the gate's
+-- hook at its call site; the last hull/shield changes (and the area damage path's inputs) stay in two rings in memory, written to
+-- x4lan-damage-ring.txt beside this profile's log only at a desync (ticklog.desync_record) and picked up by the desync report.
+-- DAMAGE_RING status on every written tick. A refusal (a site that is not X4's call: stage=pins) is one row, nothing stops.
+function ticklog.arm_damage_ring()
+ local mode=cfg.native_gate_damage_ring
+ if mode==nil or mode==false then return end
+ assert(mode==true,'native_gate_damage_ring is true or false')
+ local ok=gate.damage_ring~=nil and gate.damage_ring(savepath:gsub('/save$','')..'/x4lan-damage-ring.txt')==1
+ ticklog.damage_ring=ok and gate.damage_ring_status~=nil
+ log('DAMAGE_RING_ARMED ok='..tostring(ok)..' '..tostring(gate.damage_ring_status and gate.damage_ring_status()))
+ if not ok then log('DAMAGE_RING_REFUSED '..tostring(gate.damage_ring_status and gate.damage_ring_status())..' (no damage ring in this game)') end
+end
 function ticklog.arm_unwind_fast()
+ ticklog.arm_damage_ring()
  ticklog.arm_scope_flags()
  ticklog.arm_traffic_signal()
  ticklog.arm_physics_calls()
@@ -2613,7 +2661,7 @@ local function ui_lua_arm()
       -- stops the gate on that client). Not Pause and Unpause: X4 asks for them whenever a menu opens or closes, so the line
       -- came up at the first menu of every session (the user asked on 24 Nov to drop that line); the rows stay.
       if n==1 and name~='Pause' and name~='Unpause' and X4LAN_NATIVE_GATE_DEFAULTS then
-       pcall(X4LAN_NATIVE_GATE_DEFAULTS.notice,name=='LoadGame' and 'loading a saved game is off during a session (x4ls continue starts one from a save)'
+       pcall(X4LAN_NATIVE_GATE_DEFAULTS.notice,name=='LoadGame' and ticklog.LOAD_OFF
         or name..' is off during a lockstep session')
       end
       return nil
@@ -6331,6 +6379,13 @@ do
   if type(name)~='string' or name=='' or name==core.default_name(k) then return '-' end
   return core.pct(name)
  end
+ -- A player as the notices name them: the chat name, else "Player k" (the autosave line's way).
+ function M.who(k)
+  local ok,name=pcall(function() return X4LAN_CHAT.section.name_of(k) end)
+  return ok and type(name)=='string' and name~='' and name or ('Player '..tostring(k))
+ end
+ -- The saves the game makes by itself (a person's save path, with their own notices): the split's, the host left, the long game's.
+ M.AUTO_SAVES={desync=true,hostleft=true,long=true}
  -- Slot k at a secondary post aboard another ship: 'post:room' (the room's runtime ID, which the save writes as its saved ID).
  function M.aboard(k)
   if k<2 or not gate.pilot_slot_aboard then return '-' end
@@ -6605,10 +6660,19 @@ do
   if q.kind=='player' then
    ticklog.write('PLAYER_SAVE saved name='..M.name_of(q)..' tick='..t..' file='..ticklog.save_file(t)..' bytes='..bytes..' sha256='..sha..' ms='..ms..
     ' slot='..q.slot..' save='..q.file..' at='..tick)
-   if M.mine and M.mine.state=='joined' then M.mine.state='saved';M.mine.label=q.label;M.mine.tick=tonumber(t) end   -- another's save served
+   -- saves-1 (11 Dec, 0.26.5.5: players' saves did not show up): every player of the game is told, in
+   -- plain words, that the save is kept for everyone and where it is (the Multiplayer page's Continue a game: X4's own
+   -- save list in a session stays empty, the file goes to each PC's saved games); the automatic saves (desync, host
+   -- left, long game) have their own lines.
+   local person=not M.AUTO_SAVES[q.file]
+   local served=M.mine and M.mine.state=='joined'
+   if served then M.mine.state='saved';M.mine.label=q.label;M.mine.tick=tonumber(t) end   -- another's save served
    if q.slot==M.own then
-    ticklog.notice('game saved ('..q.label..')')
+    ticklog.notice(person and ('Saved for everyone: '..q.label..' (Multiplayer page, Continue a game)') or 'game saved ('..q.label..')')
     if M.mine and M.mine.label==q.label then M.mine.state='saved';M.mine.tick=tonumber(t) end
+   elseif person then
+    ticklog.notice(M.who(q.slot)..' saved the game for everyone: '..q.label..(served and ' (your save is this one)' or '')..
+     ' (Multiplayer page, Continue a game)')
    end
    -- after the host left: this save (the host-left one, or a person's that was on its way and served) ends the game here
    if q.file=='hostleft' or (ticklog.host_left_since and tonumber(t)>=ticklog.host_left_since) then
@@ -7238,7 +7302,7 @@ local function pilot_frame(s,tick)
     local ok=pcall(OpenMenu,'OptionsMenu','save',nil)
     ticklog.write('PILOT_NATIVE_SAVE '..row..' menu='..tostring(ok))
    elseif (name=='QUICKLOAD' or name=='LOADGAMEMENU') and cfg.native_gate_milestones then
-    ticklog.loud('PILOT_NATIVE_REFUSED',row,not ticklog.said_load and 'loading a saved game is off during a session (x4ls continue starts one from a save)' or false)
+    ticklog.loud('PILOT_NATIVE_REFUSED',row,not ticklog.said_load and ticklog.LOAD_OFF or false)
     ticklog.said_load=true
    else
     -- SETA without lockstep_seta.h (the host chose off, or a Linux PC plays): refused for every player, player 1 too
@@ -9690,6 +9754,11 @@ stages.arm_views=function()
    if cfg.native_gate_view_rows then
     assert(cfg.native_gate_view_rows==true and gate.view_points_rows and gate.view_points_rows()==1,'view rows refused')
     log('VIEW_ROWS_ARMED')
+   elseif cfg.native_gate_desync_rings then
+    -- Ring mode (lockstep_desync_rings.h, a default): the rows stay in the gate's ring (written beside the log at a desync),
+    -- and the callers= table of the VIEW_POINTS row counts every unblocked evaluation by its caller. A refusal is one row.
+    ticklog.view_ring=gate.view_points_rows~=nil and gate.rows_dump~=nil and gate.view_points_rows()==1
+    log('VIEW_RING_ARMED ok='..tostring(ticklog.view_ring))
    end
    -- Attention re-evaluations asked for by the camera enter/leave handlers and
    -- by cutscene shots (cockpit monitors, conversations): 'block' keeps the
@@ -10718,6 +10787,11 @@ stages.arm_rows=function()
    assert(cfg.native_gate_event_order and type(ticks)=='number' and ticks>=0 and ticks<=(gate.platform and gate.platform()=='linux' and 20000 or 600) and ticks==math.floor(ticks) and
     gate.event_rows and gate.event_rows(ticks,from)==1,'event rows refused')
    log('EVENT_ROWS_ARMED ticks='..ticks..(from>0 and ' from='..from or ''))
+  elseif cfg.native_gate_desync_rings and cfg.native_gate_event_order then
+   -- Ring mode (lockstep_desync_rings.h, a default): every ordered due event's row in the gate's ring, not in the log; the
+   -- newest written beside the log at a desync (x4lan-event-ring.txt). A refusal is one row.
+   ticklog.event_ring=gate.event_rows_ring~=nil and gate.rows_dump~=nil and gate.event_rows_ring()==1
+   log('EVENT_RING_ARMED ok='..tostring(ticklog.event_ring))
   end
   -- Portable IDs for components created after the snapshot load: creation
   -- tick, parent's saved/created ID, class, macro and ordinal, high bit set.
@@ -12277,6 +12351,11 @@ stages.step_load=function(s)
    end
    log('JOIN_LOADED '..tostring(gate.join_status()))
   end
+  -- X4's order and account ID maps as a fresh X4 has them, at this load's world reset (lockstep_id_maps.h). A session default.
+  if cfg.native_gate_id_maps then
+   assert(cfg.native_gate_id_maps==true and gate.id_maps and gate.id_maps()==1,'id maps refused '..tostring(gate.id_maps_status and gate.id_maps_status()))
+   log('IDMAPS_ARMED '..tostring(gate.id_maps_status()))
+  end
   assert(gate.load_requested()==1,'load request refused')
   log('LOAD_REQUEST snapshot='..snapshot);LoadGame('save_009');return
  end
@@ -12422,6 +12501,7 @@ stages.step_rows=function(tick)
   end
   if cfg.native_gate_guidance_local then ticklog.status('GUIDANCE_LOCAL',tick,gate.guidance_local_status,'guidance local status unavailable') end
   if cfg.native_gate_tempzone_local then ticklog.status('TEMPZONE_LOCAL',tick,gate.tempzone_local_status,'tempzone local status unavailable') end
+  if cfg.native_gate_id_maps and gate.id_maps_status then ticklog.status('IDMAPS',tick,gate.id_maps_status,'id maps status unavailable') end
   if tick==1 then log('RUNTIME_IDS_MAP '..assert(gate.runtime_ids_map_row(),'runtime ids map unavailable')) end
   local every=cfg.native_gate_runtime_ids_caller_stride
   if (every and tick%every==0 or not every and ticklog.callers_due(tick)) or (tick==1 and cfg.native_gate_runtime_ids_callers) then
@@ -13099,6 +13179,23 @@ stages.step_report=function(s,tick,input_state,pilot_receipt)
    for i=1,assert(gate.world_health(0),'world health unavailable') do
     ticklog.write('WORLD_HEALTH '..assert(gate.world_health(i),'world health row unavailable '..i))
    end
+  end
+  -- Diagnostic (native_gate_health_watch = {first,last}): hardware write watches on world-hash watch 1's stored hull and
+  -- shield value (lockstep_health_watch_win.h): one HEALTH_WATCH_ROW per write with the writing code and its callers.
+  -- The row cursor lives in the config table itself (hw.next; no new upvalue).
+  local hw=cfg.native_gate_health_watch
+  if hw and tick<=hw[2]+1 then
+   if not hw.next then
+    assert(gate.health_watch(1,hw[1],hw[2])==1,'health watch refused')
+    hw.next=0
+   end
+   local status=gate.health_watch_tick(tick)
+   for _=1,4096 do
+    local row=gate.health_watch_row(hw.next)
+    if not row then break end
+    ticklog.write('HEALTH_WATCH_ROW '..row);hw.next=hw.next+1
+   end
+   if tick==1 or tick==hw[1] or tick==hw[2] or tick==hw[2]+1 then ticklog.write('HEALTH_WATCH_STATUS tick='..tick..' '..tostring(status)) end
   end
   -- Diagnostic, read-only: every watched object's movement controller, raw (WORLD_CONTROLLER; both gates, their layouts).
   local ctl=cfg.native_gate_world_controller_rows

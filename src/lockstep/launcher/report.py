@@ -61,6 +61,9 @@ CUT_MARK = '\n[... X4 Online report: {left} bytes of the middle are left out ...
 # The order in a run folder: what tells most first, so the cap cuts the least useful.
 FIRST = ('summary.json', 'launcher.log', 'desync-status.json', 'desyncs.log', 'errors.log', 'x4lan-crash.txt',
          'relay.log', 'native-barrier.json')
+# The gate's desync rings (log-1, 12 Dec): written beside a running X4's log only at a desync (lockstep_damage_ring.h), each
+# under DESYNC_FILE_MAX; a desync report and the game's report take them with the log.
+RING_FILES = ('x4lan-damage-ring.txt', 'x4lan-event-ring.txt', 'x4lan-view-ring.txt')
 
 
 # ---- what is taken out ----
@@ -206,6 +209,8 @@ class Sources:
     census_skip: frozenset = frozenset()   # census ticks a desync report of this game sent (the game-end report skips them)
     window_sent: bool = False          # a desync report sent the log window around the desync (not again at the end)
     log_from: tuple = ()               # (client folder, byte): where the whole X4 log goes on (a desync report sent the rest)
+    live_from: tuple = ()              # (live arcname, byte): where THIS game's session starts in a live X4 log (an X4 kept
+                                       # open through resyncs in place writes every round into one log): the log window's start
     ips: tuple = ()                    # (kind, address, pseudonym): the names an earlier report of the game gave
     machine: dict | None = None        # machine.report_files' context: profile (the session profile), log (its X4 log)
     attach: tuple = ()                 # (arcname, path): the players' records this host received (hostreports.py),
@@ -377,8 +382,11 @@ class ZipWriter:
 
 
 # ---- census records (native_gate_world_record, lockstep_world_hash.h; tools/dev/census_record_diff.py) ----
-CENSUS_HEAD = re.compile(rb'WORLD_RECORD_1 tick=(\d+) objects=\d+ changed=\d+ rows=(\d+) state=\S+\n')
-CENSUS_ROW = 120                  # bytes per object row (WORLD_RECORD_ROW: fixed width, newline included)
+CENSUS_HEAD = re.compile(rb'WORLD_RECORD_([12]) tick=(\d+) objects=\d+ changed=\d+ rows=(\d+) state=\S+\n')
+# bytes per object row (WORLD_RECORD_ROW: fixed width, newline included) by the record's version: 2 (12 Dec) adds the raw
+# hull, shield value and shield changed-time bits to each row
+CENSUS_ROWS = {b'1': 120, b'2': 171}
+CENSUS_ROW = CENSUS_ROWS[b'2']
 CENSUS_BEFORE = 2                 # a desync report takes the last records before the first differing step ...
 CENSUS_AFTER = 2                  # ... and the first ones at or after it (the capture that names the split, and the next)
 
@@ -396,7 +404,7 @@ def census_record(path):
     match = CENSUS_HEAD.match(head)
     if not match:
         return None
-    return int(match.group(1)), size == match.end() + int(match.group(2)) * CENSUS_ROW
+    return int(match.group(2)), size == match.end() + int(match.group(3)) * CENSUS_ROWS[match.group(1)]
 
 
 def census_files(folder, since=0.0):
@@ -443,10 +451,11 @@ def block_tick(handle, offset, block=WINDOW_BLOCK):
     return ticks[len(ticks) // 2] if ticks else None
 
 
-def offset_of_tick(handle, size, tick, block=WINDOW_BLOCK):
+def offset_of_tick(handle, size, tick, block=WINDOW_BLOCK, low=0):
     """The offset of the first block whose rows are at step `tick` or later (a binary search on the rows' tick=
-    fields; a block without any counts as earlier: the load's rows come first)."""
-    low, high = 0, size
+    fields; a block without any counts as earlier: the load's rows come first), searched from byte `low` on (this
+    session's start in a log of several sessions: each counts from tick 0)."""
+    high = size
     while high - low > block:
         middle = (low + high) // 2
         found = block_tick(handle, middle, block)
@@ -457,27 +466,35 @@ def offset_of_tick(handle, size, tick, block=WINDOW_BLOCK):
     return low
 
 
-def log_window(path, tick, budget=WINDOW_MAX, head=WINDOW_HEAD, block=WINDOW_BLOCK):
-    """(text, info): the start of an X4 log and the rows around step `tick` (40 % of `budget` before it), whole lines
-    only. info: {size, start, end, first, last} (offsets and the steps of the window's first and last rows)."""
+def log_window(path, tick, budget=WINDOW_MAX, head=WINDOW_HEAD, block=WINDOW_BLOCK, session=0):
+    """(text, info): the start of an X4 log's session and the rows around step `tick` (40 % of `budget` before it),
+    whole lines only. info: {size, start, end, first, last} (offsets and the steps of the window's first and last rows).
+    `session`: the byte where this game's session starts in the log: an X4 kept open through resyncs in place writes
+    every round into one log, each round counting from tick 0 (12 Dec: a host's desync record carried the round
+    before's rows); the head and the search start there and the earlier sessions are left out (one mark line)."""
     path = Path(path)
     size = path.stat().st_size
+    session = session if 0 < session < size else 0
+    earlier = (WINDOW_MARK.format(what=f'{session} bytes of this X4\'s earlier sessions left out (resyncs in place); '
+                                       'this session follows') if session else '')
     with path.open('rb') as handle:
-        if size <= head + budget:
-            data = handle.read(size)
+        if size - session <= head + budget:
+            handle.seek(session)
+            data = handle.read(size - session)
             ticks = TICK_FIELD.findall(data)
-            return data.decode('utf-8', 'replace'), {'size': size, 'start': 0, 'end': size, 'whole': True,
-                                                      'first': int(ticks[0]) if ticks else None,
-                                                      'last': int(ticks[-1]) if ticks else None}
-        at = offset_of_tick(handle, size, tick, block)
-        start = max(head, at - int(budget * 0.4))
+            return earlier + data.decode('utf-8', 'replace'), {'size': size, 'start': session, 'end': size, 'whole': True,
+                                                               'first': int(ticks[0]) if ticks else None,
+                                                               'last': int(ticks[-1]) if ticks else None}
+        at = offset_of_tick(handle, size, tick, block, low=session)
+        top_end = session + head
+        start = max(top_end, at - int(budget * 0.4))
         end = min(size, start + budget)
-        start = max(head, end - budget)
+        start = max(top_end, end - budget)
         handle.seek(start)
         data = handle.read(end - start)
-        handle.seek(0)
+        handle.seek(session)
         top = handle.read(head)
-    if start > head:   # whole lines: from the first line start after `start`
+    if start > top_end:   # whole lines: from the first line start after `start`
         cut = data.find(b'\n')
         if cut >= 0:
             data = data[cut + 1:]
@@ -488,8 +505,8 @@ def log_window(path, tick, budget=WINDOW_MAX, head=WINDOW_HEAD, block=WINDOW_BLO
     ticks = TICK_FIELD.findall(data)
     info = {'size': size, 'start': start, 'end': start + len(data), 'first': int(ticks[0]) if ticks else None,
             'last': int(ticks[-1]) if ticks else None}
-    text = (top.decode('utf-8', 'replace')
-            + WINDOW_MARK.format(what=f'{start - len(top)} bytes left out; the rows around step {tick} follow '
+    text = (earlier + top.decode('utf-8', 'replace')
+            + WINDOW_MARK.format(what=f'{start - session - len(top)} bytes left out; the rows around step {tick} follow '
                                       f'(steps {info["first"]}..{info["last"]})')
             + data.decode('utf-8', 'replace')
             + (WINDOW_MARK.format(what=f'{size - info["end"]} bytes after this left out') if info['end'] < size else ''))
@@ -531,10 +548,10 @@ class Bundle:
             return False
         return self.add_text(name, text, cut)
 
-    def add_window(self, name, path, tick, budget=WINDOW_MAX):
-        """The log's rows around step `tick` (log_window); its info, or None."""
+    def add_window(self, name, path, tick, budget=WINDOW_MAX, session=0):
+        """The log's rows around step `tick` (log_window; `session`: this game's start in the log); its info, or None."""
         try:
-            text, info = log_window(path, tick, min(budget, max(0, self.budget)))
+            text, info = log_window(path, tick, min(budget, max(0, self.budget)), session=session)
         except OSError as error:
             self.manifest.left_out.append({'name': name, 'why': f'not readable ({type(error).__name__})'})
             return None
@@ -623,7 +640,8 @@ def collect(sources, out_zip, meta, scrubber, cap=REPORT_MAX, runs_kept=RUNS_KEP
         if path.is_file():
             bundle.add_file(f'live/{name}', path)
             if name.endswith('engine-output.log') and tick is not None and path.stat().st_size > FILE_MAX:
-                bundle.add_window(f'live/{name[:-len("engine-output.log")]}engine-output-desync.log', path, tick)
+                bundle.add_window(f'live/{name[:-len("engine-output.log")]}engine-output-desync.log', path, tick,
+                                  session=dict(sources.live_from).get(name, 0))
     for prefix, folder, since in sources.census:   # a running X4's census records (x4ls copies them only at the end)
         for record_tick, path, _complete in ordered_census(census_files(folder, since), tick):
             bundle.add_census(census_name(f'live/{prefix}', record_tick), path)
@@ -673,7 +691,8 @@ def collect_desync(sources, out_zip, meta, scrubber, tick, part=1, sent=(), wind
         if not path.is_file():
             continue
         if name.endswith('engine-output.log'):
-            found = bundle.add_window(f'live/{name}', path, tick if window_at is None else window_at)
+            found = bundle.add_window(f'live/{name}', path, tick if window_at is None else window_at,
+                                      session=dict(sources.live_from).get(name, 0))
             if found is not None:
                 info['window'][name] = found
         else:

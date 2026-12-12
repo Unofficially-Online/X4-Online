@@ -10,9 +10,10 @@
  * (full-G9 both, full-G10s neither, full-G8/G10 one): the stations' cargo,
  * unit and trade offer state already differs before 1077, with the same
  * scripts. That state is evaluated lazily, at whatever game time something
- * asks: cargo and production by 0x41a910 (container, time, force), units in
- * flight by Defensible slot 1105 0x4d8110 (applies arrived units and posts
- * their supply changes), trade offers by 0x4079e0. Besides the simulation, the
+ * asks: cargo and production by 0x41a910 (container, time, force), the unit
+ * capacity by Defensible slot 1105 0x4d8110 (read 11 Dec 2026: a cache at
+ * +0x680 with a dirty byte +0x684, nothing else written; once thought to apply
+ * arrived units), trade offers by 0x4079e0. Besides the simulation, the
  * Lua UI asks through GetComponentData property lookups and the Lua storage
  * functions (GetStorageData, GetUnitStorageData from the target monitor, the
  * map, the station overview) on what each client shows, with refreshes paced
@@ -25,9 +26,9 @@
  * Lua runtime (lua51_64.dll) on the stack is a UI query: 'observe' counts it
  * per function, keeps one UI_LAZY_ROW (tick, function, container portable key,
  * six image return addresses) and runs natively; 'block' also returns without
- * the update (units: the container's cached unit total +0x680; the UI shows
- * the state the simulation last brought it to). Every other call runs
- * natively. With a row window (native_gate_ui_lazy_rows = {from, to}, at
+ * the update (units: the true capacity without writing the cache, see
+ * ul_units_peek; the others show the state the simulation last brought them
+ * to). Every other call runs natively. With a row window (native_gate_ui_lazy_rows = {from, to}, at
  * most 600 ticks) every call of an admitted frame in it is a row, simulation
  * calls too (lua=0), with the arguments and the state that decide the work:
  * cargo a1 = game time bits, a2 = force, state = +0xa18 (the time it was last
@@ -76,6 +77,10 @@
  * ship flew near a station under construction, and in another session's runs with a map left open on one client.
  * The routine has no caller but the map, so in a session it does nothing: the map shows the parameters the
  * simulation last refreshed. Status map=<blocked>/<passed>. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #define UL_TARGETS 5u
 #define UL_STOP_REASON 170u /* 155 stock piloting, 160-164 virtual players, 165 Jolt, 166-169 camera */
 #define UL_RING 16384u
@@ -281,8 +286,26 @@ static uint64_t ul_trade(void *container,uint64_t force,uint64_t a3,uint64_t a4)
     __finally {*word=saved;}
     return result;
 }
+/* A UI query of the units target (0x4d8110 = the container's UNIT CAPACITY: the macro's base plus each unit storage
+ * component's, cached at +0x680 with a dirty byte +0x684 that the constructor and module changes set): answered with
+ * the true capacity, the container left as it was. Before (to 0.26.5.5) a blocked query read +0x680 whatever the dirty
+ * byte said: a ship whose capacity the simulation had not computed since the load or its build showed capacity 0, and
+ * the ship configuration menu's Drones header "N / 0" turned red with no drone to add (owner's report, 11 Dec 2026:
+ * "drones show up red in refit screen with certain ships"; rows UI_LAZY_ROW target=units state=0000000100000000 from
+ * Lua::GetUnitStorageData). X4 writes the cache only for (no excluded component, flag 0); the dirty case is computed
+ * with an excluded component that is no component (ul_units_none), so nothing is written; the computation draws no
+ * random numbers and posts nothing. Clean cache: its value, as X4 returns it. */
+static unsigned char ul_units_none[16];   /* never read or written: only its address is compared */
+static uint64_t ul_units_peek(void *container,void *filter,uint64_t flag) {
+    unsigned char dirty=1;uint32_t cached=0;
+    if(!filter && !(flag&0xff)) {
+        if(read_local((unsigned char*)container+0x684,&dirty,1) && !dirty && read_local((unsigned char*)container+0x680,&cached,4)) return cached;
+        filter=ul_units_none;
+    }
+    return ((ul_units_fn)(void *)ul_trampoline(UL_UNITS))(container,filter,flag);
+}
 static uint64_t ul_units(void *container,void *filter,uint64_t flag) {
-    if(ul_ui_query(UL_UNITS,container,ul_filter_class(filter),flag&0xff)) {uint32_t total=0;read_local((unsigned char*)container+0x680,&total,4);return total;}
+    if(ul_ui_query(UL_UNITS,container,ul_filter_class(filter),flag&0xff)) return ul_units_peek(container,filter,flag);
     uint64_t seed=0,*word=ul_key_word(UL_UNITS,container,0,&seed);
     if(!word) return ((ul_units_fn)(void *)ul_trampoline(UL_UNITS))(container,filter,flag);
     uint64_t saved=*word,result=0;*word=seed;
@@ -360,7 +383,7 @@ static int ul_arm(int mode) {
     if(!world_identity_installed) {ul_stage="needs";return 0;}
     for(unsigned i=0;i<UL_TARGETS;i++) if(ul_state(i)!=0) {ul_stage="pins";return 0;}
     if(!ul_from_lua_fn && !ul_lua_module()) {ul_stage="lua";return 0;}
-    if(!ul_ring) ul_ring=VirtualAlloc(NULL,sizeof(ul_row_t)*UL_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!ul_ring) {ul_ring=VirtualAlloc(NULL,sizeof(ul_row_t)*UL_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(ul_ring);}
     if(!ul_page) ul_page=ul_alloc_page();
     if(!ul_ring || !ul_page) {ul_stage="page";return 0;}
     DWORD old,ignored;if(!VirtualProtect(ul_page,0x1000,PAGE_READWRITE,&old)) {ul_stage="page";return 0;}

@@ -318,6 +318,14 @@ static int event_order_rows_arm_from(unsigned ticks,uint64_t from) {
     event_order_rows_ticks=ticks;event_order_rows_from=from;InterlockedExchange(&event_order_rows_armed,1);return 1;
 }
 __attribute__((unused)) static int event_order_rows_arm(unsigned ticks) {return event_order_rows_arm_from(ticks,0);}
+/* Ring mode (native_gate_desync_rings, lockstep_desync_rings.h; log-1): rows on every gated tick into the same ring, not
+ * drained to the log; the newest are written beside it at a desync. The same arm conditions; no tick limit. */
+__attribute__((unused)) static int event_order_rows_ring(void) {
+    if(event_order_rows_armed) return stats.active && event_order_rows_ticks==0xffffffffu && event_order_rows_from==0;
+    if(!event_order_armed || !event_order_installed || !stats.active || !boot_mode || boot_phase || stats.issued ||
+       GetCurrentThreadId()!=ui_thread) return 0;
+    event_order_rows_ticks=0xffffffffu;event_order_rows_from=0;InterlockedExchange(&event_order_rows_armed,1);return 1;
+}
 /* One row per call; the probe walks absolute indices until nil. Rows
  * overwritten before they were drained report evicted=1. */
 static int event_order_row(uint64_t index,char *out,size_t capacity) {

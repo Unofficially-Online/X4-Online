@@ -219,4 +219,60 @@ class WorldHealthLogging(unittest.TestCase):
                 self.assertIn('native_gate_world_health_ticks must be',str(caught.exception))
 
 
+
+def run_health_watch(window, rows=(), watch="{'000000000005e121'}"):
+    """The probe with native_gate_health_watch: configured once, ticked every tick to last+1, rows drained in order."""
+    fixture=probe_fixture.SnapshotProbeTests();fixture.setUp();lua=fixture.lua
+    lua.globals().captures=lua.table_from(captures(),recursive=True)
+    lua.globals().hw_rows=lua.table_from(list(rows))
+    lua.execute(f'''
+      X4LAN_CONFIG.native_gate_world_hash_stride=1
+      X4LAN_CONFIG.native_gate_world_hash_schema='WORLD_IMPORTED_2'
+      X4LAN_CONFIG.native_gate_world_hash_watch={watch}
+      X4LAN_CONFIG.native_gate_health_watch={window}
+      local gate=package.loadlib('gate')()
+      gate.world_watch=function(saved) return 1 end
+      gate.world_capture_nav_v2=function(tick) captured_tick=tick;return captures[tick].summary end
+      gate.world_banks=function() return captures[captured_tick].banks end
+      gate.world_page=function(n)
+        if n==0 then return #captures[captured_tick].pages end
+        return captures[captured_tick].pages[n]
+      end
+      gate.world_detail=function(n) assert(n==0);return 0 end
+      hw_configured={{}};hw_ticks={{}}
+      gate.health_watch=function(i,first,last) hw_configured[#hw_configured+1]=i..':'..first..':'..last;return 1 end
+      gate.health_watch_tick=function(tick) hw_ticks[#hw_ticks+1]=tick;return 'stage=t'..tick end
+      gate.health_watch_row=function(n) return hw_rows[n+1] end
+      state.boot_phase=3;is_menu=false
+    ''')
+    lua.execute(probe_fixture.SOURCE)
+    for tick in (1,2,3):
+        lua.globals().state.issued=tick;lua.execute('update()')
+    return lua,list(lua.globals().logs.values())
+
+
+class HealthWatchLogging(unittest.TestCase):
+    def test_configured_once_ticked_and_rows_drained(self):
+        lua,logs=run_health_watch('{1,2}',rows=('index=0 tick=1 word=hull','index=1 tick=2 word=shield'))
+        self.assertEqual(lua.globals().reports,3)
+        self.assertFalse(any('NATIVE_GATE ERROR ' in text for text in logs))
+        self.assertEqual(list(lua.globals().hw_configured.values()),['1:1:2'])
+        self.assertEqual(list(lua.globals().hw_ticks.values()),[1,2,3])
+        lines=[line for text in logs for line in text.split('\n') if 'NATIVE_GATE HEALTH_WATCH_' in line]
+        rows=[line for line in lines if 'HEALTH_WATCH_ROW ' in line]
+        self.assertEqual(rows,['[X4LAN] NATIVE_GATE HEALTH_WATCH_ROW index=0 tick=1 word=hull',
+                               '[X4LAN] NATIVE_GATE HEALTH_WATCH_ROW index=1 tick=2 word=shield'])
+        self.assertIn('[X4LAN] NATIVE_GATE HEALTH_WATCH_STATUS tick=3 stage=t3',lines)
+        # The census frames are unchanged by the watch.
+        observed,errors=parse(logs)
+        self.assertEqual(errors,[])
+        self.assertEqual([frame['tick'] for frame in observed],[1,2,3])
+
+    def test_refused_windows(self):
+        for window,watch in (('{0,3}',None),('{3,3}',None),('{1,1802}',None),('{2}',None),("'2'",None),('{1,3}','{}')):
+            with self.subTest(window=window,watch=watch):
+                with self.assertRaises(Exception) as caught:
+                    run_health_watch(window,watch=watch or "{'000000000005e121'}")
+                self.assertIn('native_gate_health_watch must be',str(caught.exception))
+
 if __name__=='__main__':unittest.main()

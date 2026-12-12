@@ -479,6 +479,22 @@ class ManualWatchTests(HostWatchTests):
         self.assertIn('Out of sync since step 700', self.shown[-1]['text'])
 
 class JoinWatchTests(unittest.TestCase):
+    def test_a_joiners_end_says_x4_stays_open_in_place(self):
+        # live-30 R2c (12 Dec): a kept joiner's log said 'X4 closes' at the end of round 2 though its X4 stayed open
+        for inplace, said in ((True, 'X4 stays open: this PC joins the continued game by itself'),
+                              (False, 'X4 closes, then this PC joins the continued game by itself')):
+            clock, lines, shown = Clock(), [], []
+            with tempfile.TemporaryDirectory() as tmp:
+                w = rejoin.Watch('join', tmp, clock() - 600, lines.append, show=shown.append, clock=clock)
+                w.inplace = inplace
+                w.client_line(2, '[X4LAN] NATIVE_GATE RESYNC_WORD slot=2 word=1 at=4301')
+                where = rejoin.where_word('K7QX3FNA', 47861, ['10.20.0.5'])[2:]
+                w.client_line(2, f'[X4LAN] NATIVE_GATE RESYNC_END_SEEN slot=2 where={where} at=4400')
+                w.poll()
+            self.assertTrue(any(said in line for line in lines), lines)
+            texts = ' '.join(str(state.get('text')) for state in shown)
+            self.assertEqual('X4 closes' in texts, not inplace, texts)
+
     def test_a_joiner_ends_with_the_session_and_joins_again(self):
         clock = Clock()
         shown = []
@@ -711,6 +727,7 @@ def joiner_job(config, sleep=None):
         log = staticmethod(lambda text: None)
         name_key = staticmethod(lambda: '')
         chat_name = staticmethod(lambda: '')
+        launcher_id = staticmethod(lambda: '')
     Flow.config = config
     job = netjoin.JoinJob.__new__(netjoin.JoinJob)
     job.flow = Flow()

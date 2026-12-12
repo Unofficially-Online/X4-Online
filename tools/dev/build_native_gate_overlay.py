@@ -342,6 +342,7 @@ def main():
     p.add_argument('--fp-attack-capture', type=int, nargs=2, metavar=('FIRST', 'LAST'), help='FR29b, both gates: FP_ATTACK_ROWs of the attack computation (get_attackstrength and its sub-calls, apply) in ticks FIRST..LAST; requires --fp-redirect and --world-identities')
     p.add_argument('--fp-attack-watch', action='append', default=[], metavar='SAVED_ID', help='FR29b: only calls whose attacker or target is one of these saved IDs (up to 32); requires --fp-attack-capture')
     p.add_argument('--world-health-ticks', type=int, nargs=2, metavar=('FIRST', 'LAST'), help='FR28, both gates: a WORLD_HEALTH row (stored hull and shield, game time) per world-hash watch on every tick FIRST..LAST; requires --world-hash-watch')
+    p.add_argument('--health-watch', type=int, nargs=2, metavar=('FIRST', 'LAST'), help='diagnostic, Windows gate: hardware write watches on the first --world-hash-watch object\'s hull and shield value in ticks FIRST..LAST (at most 1800): a HEALTH_WATCH_ROW per write with the writing code and its callers')
     p.add_argument('--world-trace-ticks', type=int, help='read-only native motion trace for watched imported ships through tick2..12; requires serial pathing and all motion diagnostic hooks')
     p.add_argument('--world-trace-early', action='store_true', help='configure watched identities before loading and observe postload/first-pathing/AI producer boundaries')
     p.add_argument('--world-queue-trace', action='store_true', help='read-only manager enqueue and Agent pending append provenance; requires early world trace')
@@ -487,6 +488,8 @@ def main():
             p.error('--world-motion-watch requires Linux, a snapshot and --world-identities')
     if args.world_health_ticks and (not args.world_hash_watch or not 1<=args.world_health_ticks[0]<=args.world_health_ticks[1]):
         p.error('--world-health-ticks requires --world-hash-watch and ticks 1 <= FIRST <= LAST')
+    if args.health_watch and (not args.world_hash_watch or args.gate_so or not 1<=args.health_watch[0]<args.health_watch[1]<=args.health_watch[0]+1800):
+        p.error('--health-watch requires --world-hash-watch, the Windows gate and ticks 1 <= FIRST < LAST <= FIRST+1800')
     if args.fp_attack_capture and (not args.fp_redirect or not args.world_identities or not 1<=args.fp_attack_capture[0]<=args.fp_attack_capture[1]):
         p.error('--fp-attack-capture requires --fp-redirect, --world-identities and ticks 1 <= FIRST <= LAST')
     if args.fp_attack_watch and (not args.fp_attack_capture or len(args.fp_attack_watch)>32 or len(set(args.fp_attack_watch))!=len(args.fp_attack_watch) or any(len(s)!=16 or any(c not in '0123456789abcdef' for c in s) or int(s,16)==0 for s in args.fp_attack_watch)):
@@ -1387,6 +1390,7 @@ X4LAN_CONFIG.slot = "@X4LANE_SLOT@"
                     config.write("X4LAN_CONFIG.native_gate_world_hash_shields = 'canonical'\n")
             if args.world_hash_watch:config.write('X4LAN_CONFIG.native_gate_world_hash_watch = {'+','.join(repr(s) for s in args.world_hash_watch)+'}\n')
             if args.world_health_ticks:config.write('X4LAN_CONFIG.native_gate_world_health_ticks = {%d,%d}\n' % tuple(args.world_health_ticks))
+            if args.health_watch:config.write('X4LAN_CONFIG.native_gate_health_watch = {%d,%d}\n' % tuple(args.health_watch))
             if args.fp_attack_capture:config.write('X4LAN_CONFIG.native_gate_fp_attack_capture = {%d,%d}\n' % tuple(args.fp_attack_capture))
             if args.fp_attack_watch:config.write('X4LAN_CONFIG.native_gate_fp_attack_watch = {'+','.join(repr(s) for s in args.fp_attack_watch)+'}\n')
             if args.world_trace_ticks is not None:config.write(f'X4LAN_CONFIG.native_gate_world_trace_ticks = {args.world_trace_ticks}\n')

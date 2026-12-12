@@ -1692,11 +1692,13 @@ written by this build):
    `PLAYER_SAVE reached name=quicksave slot=2 ... due=C save=T` (the same C and T on both), `SAVE_SLOT name=quicksave-tT`,
    `SAVE_OWNERS name=quicksave-tT ... failed=0`, `PLAYER_SAVE armed`, `PLAYER_SAVE saved name=quicksave-tT tick=T ... slot=2
    save=quicksave`; the console line `save quicksave-tT (tick T), client 1: kept as quicksave-tT.xml.gz`; and the run's
-   `saves/player/quicksave-tT.json` with `asked_by: 2`. Client 2 alone shows "game saved (quicksave)"; no desync after
+   `saves/player/quicksave-tT.json` with `asked_by: 2`. Client 2 shows "Saved for everyone: quicksave (Multiplayer page,
+   Continue a game)", every other client "<player 2's name> saved the game for everyone: quicksave (...)"; no desync after
    T. A `PLAYER_SAVE asked ... ok=false why=not_local` row means the key's request was not taken as a click: the probe's
    frame is not in a local phase there (S.click), and the key path needs another way in. Then
    `x4ls continue --save <run>/saves/player/quicksave-tT.xml.gz ...` as in 4. F9 and Load game in the menu: one line
-   "loading a saved game is off during a session", nothing loads.
+   "loading a saved game is off during a multiplayer game: its saves are on the Multiplayer page (Continue a game)",
+   nothing loads.
 6. The periodic saves are prepared the same way (`SAVE_SLOT name=periodic-t18000`, `SAVE_OWNERS name=periodic-t18000`
    before `PERIODIC_SAVE armed tick=18000`) and have `saves/c<K>-t18000.json` beside them: `x4ls continue --save
    <run>/saves/c1-t18000.xml.gz` works without anything else.

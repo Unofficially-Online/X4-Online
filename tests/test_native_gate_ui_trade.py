@@ -81,11 +81,12 @@ WORLD = r'''
   C.HasShipTradeLoopCargoReservationOverride=function(id) return LOOP[dec(id)] or false end
   C.SetShipTradeLoopCargoReservationOverride=function(id,v) stock_calls[#stock_calls+1]='SetLoop:'..dec(id)..':'..tostring(v) end
   C.RemoveShipTradeLoopCargoReservationOverride=function(id) stock_calls[#stock_calls+1]='RemoveLoop:'..dec(id) end
-  X4LAN_UI_REPLAY_STOCK=nil
+  X4LAN_UI_REPLAY_STOCK=nil;NOTES={}
   function trade_session(slot,extra)
     extra=extra or {}
     return X4LAN_UI_REPLAY_CORE.session({gate=gate,C=C,env=env,log=log,mask=extra.mask or 1024,slot_ships=function() return SLOT_SHIPS end,
-      own_slot=slot,slots=2,fleet_tick=extra.fleet_tick,trade_fund=extra.fund,script=extra.script})
+      own_slot=slot,slots=2,fleet_tick=extra.fleet_tick,trade_fund=extra.fund,script=extra.script,
+      notify=function(text) NOTES[#NOTES+1]=text end})
   end
 '''
 
@@ -536,6 +537,49 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(calls, ['TransferPlayerMoneyTo(1000;id:300)@player'])
         self.assertEqual(values(h.scopes), [])
         self.assertIn('what=TransferPlayerMoneyTo ', logs[0] + ' ')
+
+    def test_a_refused_money_transfer_is_said_on_the_own_players_screen(self):
+        """The owner's report of 11 Dec 2026 ("player 2 can't transfer money to a station"): a station account call of the
+        own player that is refused, at the click (not sent) or at the apply (skipped on every client), shows its info line on
+        that player's client only; a transfer that runs shows nothing. Slots 2, 3 and 8, coop and factions."""
+        deposit = "env.SetMaxBudget(env.ConvertStringTo64Bit('300'),1500);env.SetMinBudget(env.ConvertStringTo64Bit('300'),1000);" \
+                  "env.TransferPlayerMoneyTo(1000,env.ConvertStringTo64Bit('300'))"
+        for coop in (True, False):
+            for k in (2, 3, 8):
+                with self.subTest(coop=coop, slot=k):
+                    lua, g = client(coop)
+                    lua.execute(f"SLOT_SHIPS={{['100']=1,['200']={k}}}")
+                    pushed = captured(lua, g, k, deposit)
+                    self.assertEqual(len(pushed), 3)
+                    due = ';'.join(f'{k}:{p[1]}:{p[2]}' for p in pushed)
+                    # it runs: the stock calls, no line
+                    lua.execute(f"DUE={{[50]='{due}'}};S.apply(50)")
+                    self.assertEqual(values(g.stock_calls)[-1].split('@')[0], 'TransferPlayerMoneyTo(1000;id:300)')
+                    self.assertEqual(values(g.NOTES), [])
+                    # the slot has no ship at the apply: skipped everywhere, one line on its own client (throttled)
+                    lua.execute(f"SLOT_SHIPS={{['100']=1}};DUE={{[150]='{due}'}};S.apply(150)")
+                    notes = values(g.NOTES)
+                    self.assertEqual(len(notes), 1)
+                    self.assertIn('no ship', notes[0])
+                    # another client applies the same skip silently
+                    other, h = client(coop)
+                    other.execute(f"SLOT_SHIPS={{['100']=1}};S=trade_session(1);DUE={{[150]='{due}'}};S.apply(150)")
+                    self.assertEqual(values(h.NOTES), [])
+                    # refused at the click (the native queue said no): its line at once
+                    lua.execute(f"S=trade_session({k});PUSH_RESULT=0;S.tick=400;LOCAL=1;{deposit};LOCAL=0;PUSH_RESULT=nil")
+                    notes = values(g.NOTES)
+                    self.assertEqual(len(notes), 2)
+                    self.assertIn('could not be sent (native)', notes[1])
+
+    def test_the_money_lines(self):
+        lua, g = client()
+        say = lua.eval('X4LAN_UI_TRADE.money_refusal')
+        self.assertIn('no ship', say('TransferPlayerMoneyTo no_ship'))
+        self.assertIn('no ship', say('SetMinBudget no_faction'))
+        self.assertIn("not your faction's", say('TransferMoneyToPlayer not_owner'))
+        self.assertIn('gone', say('TransferPlayerMoneyTo gone'))
+        self.assertIn('(offer)', say('offer'))
+        self.assertEqual(sorted(lua.eval('X4LAN_UI_TRADE.MONEY').keys()), ['SetMaxBudget', 'SetMinBudget', 'TransferMoneyToPlayer', 'TransferPlayerMoneyTo'])
 
     def test_slot_1_is_the_player_faction_in_both_modes(self):
         for coop in (False, True):

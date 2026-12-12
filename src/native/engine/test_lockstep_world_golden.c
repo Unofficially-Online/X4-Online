@@ -77,22 +77,51 @@ static void record_checks(unsigned schema,const wscen_layout *layout) {
     char prefix[MAX_PATH];snprintf(prefix,sizeof(prefix),"%sx4lan-record-test-%lu-",dir,(unsigned long)GetCurrentProcessId());
     TEST(!world_record_arm(prefix,0) && !world_record_arm(prefix,WORLD_RECORD_KEEP_MAX+1) && world_record_arm(prefix,2));
     TEST(!world_record_write(1) && !strcmp(world_record_stage,"no_capture"));             /* the first capture: every object */
+    /* ...but on request (world_record_first_whole: a session's first split at an early step) the first capture whole, tick 1,
+     * into <prefix>f.txt (and its k file); the request used up, the counters as a join's full record. */
+    {   const unsigned total=world_hash_count+world_hash_created_count;
+        TEST(world_hash_scans==1 && world_record_first_whole() && world_record_last_rows==total);
+        world_record_join();TEST(!strcmp(world_record_stage,"written") && !InterlockedCompareExchange(&world_record_full_next,0,0));
+        char fpath[MAX_PATH+8];snprintf(fpath,sizeof(fpath),"%sf.txt",prefix);
+        FILE *ff=fopen(fpath,"rb");TEST(ff);char line[200];TEST(fgets(line,sizeof(line),ff)!=NULL);fclose(ff);
+        char want1[200];snprintf(want1,sizeof(want1),"WORLD_RECORD_2 tick=1 objects=%u changed=%u rows=%u ",total,world_hash_changes,total);
+        TEST(!strncmp(line,want1,strlen(want1)));
+        remove(fpath);snprintf(fpath,sizeof(fpath),"%sk.txt",prefix);remove(fpath);
+        world_record_full_writes=0;world_record_writes=0;}
     TEST(world_spread_step(2,2,5,0,schema,golden_find,&published) && !published);
     TEST(!world_record_write(2) && !strcmp(world_record_stage,"no_capture"));             /* a cycle still open */
     for(uint64_t tick=3;tick<=5;tick++) TEST(world_spread_step(tick,2,5,0,schema,golden_find,&published));
     TEST(published && world_hash_tick==5);
+    TEST(!world_record_first_whole() && !strcmp(world_record_stage,"not_first"));   /* the second capture published: refused */
     const size_t length=world_record_text(record,sizeof(record),&rows);
     TEST(length && rows==world_hash_changes && rows>0);
-    char head[512];snprintf(head,sizeof(head),"WORLD_RECORD_1 tick=5 objects=%u changed=%u rows=%u state=%s\n",
+    char head[512];snprintf(head,sizeof(head),"WORLD_RECORD_2 tick=5 objects=%u changed=%u rows=%u state=%s\n",
         world_hash_count+world_hash_created_count,world_hash_changes,rows,world_hash_state);
     TEST(!strncmp(record,head,strlen(head)) && length==strlen(head)+(size_t)rows*WORLD_RECORD_ROW);
+    unsigned raw_hull=0,raw_shield=0;
     for(unsigned i=0;i<rows;i++) {
-        const world_hash_item *item=world_hash_item_at(world_hash_changed[i]);char want[WORLD_RECORD_ROW+1],h[WORLD_HASH_DOMAINS][65];
+        const world_hash_item *item=world_hash_item_at(world_hash_changed[i]);char want[WORLD_RECORD_ROW+1],h[WORLD_HASH_DOMAINS][65],r[3][17];
         for(unsigned d=0;d<WORLD_HASH_DOMAINS;d++) hex32(item->hash[d],h[d]);
-        snprintf(want,sizeof(want),"%016llx %08x %08x %016llx %.16s %.16s %.16s %.16s\n",(unsigned long long)item->saved,item->type,
-            item->flags,(unsigned long long)item->parent,h[0],h[1],h[2],h[3]);
+        /* log-1: the raw health fields: the hull double's bits as the object holds them (+0x280; the census read it this
+         * capture and the scenario's world is still), the shield value and changed words as the shield text printed them */
+        const uint64_t raw[3]={item->raw_hull,item->raw_shield,item->raw_shield_changed};
+        for(unsigned k=0;k<3u;k++) {if(item->raw&(k?2u:1u)) snprintf(r[k],17,"%016llx",(unsigned long long)raw[k]);else memset(r[k],'-',16),r[k][16]=0;}
+        TEST(item->raw==0 || item->raw==1 || item->raw==3);
+        TEST(!(item->flags&2u)==!item->raw);   /* a Destructible's row has its hull, every other row none */
+        if(item->raw) {
+            void *map=*(void**)(X4P(0x6cf1500));unsigned char *object=golden_find(map,item->runtime,4);uint64_t hull=0;
+            TEST(object && read_local(object+0x280,&hull,8) && hull==item->raw_hull);++raw_hull;
+            char shield[192];TEST(shield_state_at(object,shield,shield_canonical?&shield_canonical_now:NULL));
+            if(item->raw&2u) {char v[33];snprintf(v,sizeof(v),"%016llx%016llx",(unsigned long long)item->raw_shield,(unsigned long long)item->raw_shield_changed);
+                              TEST(!strncmp(shield,v,32));++raw_shield;}
+            else TEST(!strcmp(shield,"none"));
+        }
+        snprintf(want,sizeof(want),"%016llx %08x %08x %016llx %.16s %.16s %.16s %.16s %s %s %s\n",(unsigned long long)item->saved,item->type,
+            item->flags,(unsigned long long)item->parent,h[0],h[1],h[2],h[3],r[0],r[1],r[2]);
+        TEST(strlen(want)==WORLD_RECORD_ROW);
         TEST(!memcmp(record+strlen(head)+(size_t)i*WORLD_RECORD_ROW,want,WORLD_RECORD_ROW));
     }
+    printf("record raw health: %u rows with a hull, %u with a shield, of %u\n",raw_hull,raw_shield,rows);
     static char back[1u<<20];unsigned none=0;
     TEST(world_record_text(back,strlen(head)+(size_t)rows*WORLD_RECORD_ROW-1,&none)==0 && !none);   /* does not fit: nothing */
     /* The rows and the file are made on the writer thread: queued at once, written at the join (the next capture's open,
@@ -112,7 +141,7 @@ static void record_checks(unsigned schema,const wscen_layout *layout) {
         world_record_join();TEST(!strcmp(world_record_stage,"written") && !InterlockedCompareExchange(&world_record_full_next,0,0));
         snprintf(path,sizeof(path),"%sf.txt",prefix);
         static char whole[1u<<21];f=fopen(path,"rb");TEST(f);const size_t all=fread(whole,1,sizeof(whole),f);fclose(f);
-        char headf[512];snprintf(headf,sizeof(headf),"WORLD_RECORD_1 tick=5 objects=%u changed=%u rows=%u state=%s\n",total,
+        char headf[512];snprintf(headf,sizeof(headf),"WORLD_RECORD_2 tick=5 objects=%u changed=%u rows=%u state=%s\n",total,
                                  world_hash_changes,total,world_hash_state);
         TEST(all==strlen(headf)+(size_t)total*WORLD_RECORD_ROW && !strncmp(whole,headf,strlen(headf)));
         for(unsigned i=0;i<total;i++) {char want[WORLD_RECORD_ROW];world_record_row(world_hash_item_at(i),want);

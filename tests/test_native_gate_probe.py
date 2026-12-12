@@ -2791,6 +2791,23 @@ class SnapshotProbeTests(unittest.TestCase):
         # the loop reaches a diagnostic gate's larger table too (RID_CALLERS 16384) and ends at the last row
         self.assertRegex(SOURCE.replace(chr(13),''),r'for i=0,16383 do[^\n]*\n    local row=gate\.runtime_ids_caller_row\(i\)\n    if not row then break end')
 
+    def test_id_maps_arm_right_before_the_load(self):
+        """native_gate_id_maps (lockstep_id_maps.h): gate.id_maps() right before load_requested (after the join's package);
+        an IDMAPS_ARMED row; refused (no load) with a value other than true or when the gate refuses."""
+        idm=("gate.id_maps=function() order[#order+1]='id_maps';return 1 end;"
+             "gate.id_maps_status=function() return 'installed=1 armed=1' end;")
+        ids=("X4LAN_CONFIG.native_gate_world_identities=true;X4LAN_CONFIG.native_gate_created_identities=true;"
+             "X4LAN_CONFIG.native_gate_runtime_ids=true;")
+        lines=self._runtime_ids_probe(idm+ids+"X4LAN_CONFIG.native_gate_id_maps=true")
+        self.assertIn('ORDER runtime_ids 65536 id_maps load_requested',lines)
+        self.assertIn('IDMAPS_ARMED installed=1 armed=1',lines)
+        self.assertIn('ORDER runtime_ids 65536 load_requested',self._runtime_ids_probe(idm+ids))
+        for config in (idm+ids+"X4LAN_CONFIG.native_gate_id_maps=1",ids+"X4LAN_CONFIG.native_gate_id_maps=true",
+                       idm.replace("return 1 end;","return 0 end;")+ids+"X4LAN_CONFIG.native_gate_id_maps=true"):
+            lines=self._runtime_ids_probe(config)
+            self.assertIn('id maps refused',lines,config)
+            self.assertNotIn('load_requested',lines,config)
+
     def test_tempzone_local_arms_after_the_local_lists_and_before_the_load(self):
         """native_gate_tempzone_local (lockstep_tempzone_local.h): gate.tempzone_local(1) after runtime_ids_local, before the
         load; refused (no load) without the local lists, with a value other than true, or when the gate refuses."""

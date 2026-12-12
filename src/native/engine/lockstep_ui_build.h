@@ -105,7 +105,7 @@ static const uibuild_claim uibuild_claims[]={
     /* station construction (lockstep_ui_construct.h, reports/LOCKSTEP-UI-CONSTRUCT-20261101.txt): the station configuration's
      * plan commit (Q: the holomap's construction plan, carried whole), cancelling a construction (interact menu, user question) */
     {"SetConstructionSequenceFromConstructionMap",UIREP_FAMILY_BUILD,"IQ",UIBUILD_RET_VOID,UIBUILD_PRED_VOID,UIBUILD_SLOTS_ANY,0,NULL},
-    {"CancelConstruction",UIREP_FAMILY_BUILD,"Iu",UIBUILD_RET_BOOL,UIBUILD_PRED_TRUE,UIBUILD_SLOTS_ANY,0,NULL},
+    {"CancelConstruction",UIREP_FAMILY_BUILD,"IK",UIBUILD_RET_BOOL,UIBUILD_PRED_TRUE,UIBUILD_SLOTS_ANY,0,NULL},
     /* boarding (menu_map.lua's boarding context: buttonUpdateBoardingOperation, addShipToBoardingOperation, the abort; 5 Dec
      * 2026: nobody's boarding was captured, the guard refused these in its conflict group): the operation on a target for a
      * boarder faction, its attackers (a ship and its marines per tier), its start. The faction is the call's: "player" in
@@ -266,6 +266,35 @@ static int uibuild_read(const void *p,void *out,size_t n,uibuild_writer *w) {
     if(!p || !read_local(p,out,n)) {w->why="memory";return 0;}
     return 1;
 }
+/* A build task of a container (CancelConstruction's second argument, 'K'). Its BuildTaskID comes from X4's process-wide
+ * order map (lockstep_id_maps.h), so it differs between two X4 processes with different pasts (the owner's game, 12 Dec:
+ * host round 4 against a joiner with fewer loads, step 29246: slot 2's cancel named the joiner's ID, the host's X4 answered
+ * 0 and built on). It goes as its place in the container's lists that GetBuildTasks 0x1c9ea0 reads: the container's
+ * +0xa68 holds the queued tasks' IDs (a vector, begin +0, end +8) and the ones in progress at +0x18; the apply takes the ID
+ * at that place on its own client. */
+#define UIBUILD_TASKS 0xa68u
+#define UIBUILD_TASK_LISTS 2u
+#define UIBUILD_TASK_MAX 4096u
+static int uibuild_task_list(unsigned char *container,unsigned list,uint64_t **begin,uint64_t *count) {
+    unsigned char *tasks=NULL;uint64_t *range[2]={NULL,NULL};*begin=NULL;*count=0;
+    if(!container || list>=UIBUILD_TASK_LISTS || !read_local(container+UIBUILD_TASKS,&tasks,8)) return 0;
+    if(!tasks) return 1;
+    if(!read_local(tasks+list*0x18u,range,sizeof(range)) || range[1]<range[0] || (uint64_t)(range[1]-range[0])>UIBUILD_TASK_MAX) return 0;
+    *begin=range[0];*count=(uint64_t)(range[1]-range[0]);return 1;
+}
+/* The task's place: 1 found (list, index), 0 not. */
+static int uibuild_task_find(unsigned char *container,uint64_t id,unsigned *list,uint32_t *index) {
+    for(unsigned l=0;id && l<UIBUILD_TASK_LISTS;l++) {
+        uint64_t *begin,count;if(!uibuild_task_list(container,l,&begin,&count)) return 0;
+        for(uint64_t i=0;i<count;i++) {uint64_t v=0;if(read_local(begin+i,&v,8) && v==id) {*list=l;*index=(uint32_t)i;return 1;}}
+    }
+    return 0;
+}
+/* The ID at that place on this client, 0 none. */
+static uint64_t uibuild_task_at(unsigned char *container,unsigned list,uint32_t index) {
+    uint64_t *begin,count,v=0;
+    return uibuild_task_list(container,list,&begin,&count) && index<count && read_local(begin+index,&v,8)?v:0;
+}
 static void uibuild_component(uibuild_writer *w,uint64_t id,int optional) {
     if(!id) {if(optional) uibuild_u8(w,UIBUILD_REF_ZERO);else w->why="unmapped";return;}
     if(!uirep_component(id) || !uirep_check_of(id)) {w->why="unmapped";return;}
@@ -372,6 +401,12 @@ static int uibuild_encode(const uibuild_claim *c,const uint64_t *frame,uibuild_w
             break;
         }
         case 'u':uibuild_u64(w,a);break;
+        case 'K': {   /* the build task of the container in argument 0: its place, not X4's ID */
+            unsigned list=0;uint32_t index=0;
+            if(!uibuild_task_find(uirep_component(uiguard_arg(frame,0)),a,&list,&index)) w->why="task";
+            else {uibuild_u8(w,list);uibuild_u32(w,index);}
+            break;
+        }
         case 'b':uibuild_u8(w,a&0xffu);break;
         case 's':uibuild_string(w,(const char*)(uintptr_t)a,0);break;
         case 'z':uibuild_string(w,uibuild_plot_faction(c,i,(const char*)(uintptr_t)a,w),1);break;
@@ -704,6 +739,14 @@ static int uibuild_decode(const uibuild_claim *c,uibuild_reader *r,unsigned reco
         case 'n':break;   /* set by the array in front of it */
         case 'I':case 'i':case 'B':case 't':if(uibuild_gcomponent(r,record,&a[i],gone)<0) return -1;break;
         case 'u':a[i]=uibuild_g64(r);break;
+        case 'K': {
+            const unsigned list=uibuild_g8(r);const uint32_t index=uibuild_g32(r);
+            if(!r->why && list>=UIBUILD_TASK_LISTS) r->why="task";
+            if(r->why || !r->run) break;
+            a[i]=a[0]?uibuild_task_at(uirep_component(a[0]),list,index):0;
+            if(!a[i] && !*gone) *gone=1;
+            break;
+        }
         case 'b':a[i]=uibuild_g8(r);break;
         case 's':a[i]=(uint64_t)(uintptr_t)uibuild_gstring(r,0);break;
         case 'z':a[i]=(uint64_t)(uintptr_t)uibuild_gstring(r,1);break;
@@ -936,7 +979,14 @@ static int uibuild_step(unsigned slot,uint64_t tick,char *what,size_t capacity,u
     case UIBUILD_RET_STRUCT_REASON:memcpy(&reason,(const void*)(uintptr_t)a[0],8);value=reason && !reason[0];break;
     default:value=1;break;
     }
-    x->results[record]=value;x->ran[record]=1;uibuild_fold(x,value,1);InterlockedIncrement64(&uibuild_records_ran);
+    /* A build task ID (AddBuildTask6, the token claims) is X4's per-process OrderIDBase map ID (image+0x6cf1750, IDBase
+     * AssignNewID 0x34dde0: orders, trades and build tasks share it): what a process allocated and freed before decides it,
+     * not the world. Game g8 (0.26.5.6-rc1, 12 Dec 2026): the host's X4 on its fourth round in one process (in-place resync),
+     * the joiner's on fewer; slot 1's refit at 6857 applied the same batch on both, AddBuildTask6 answered 548648 against
+     * 537644 and UIBUILD_1 alone split the digest. The receipt folds whether a task was made; results[] keeps the ID for the
+     * batch's own SetBuildTaskTransferredMoney. */
+    x->results[record]=value;x->ran[record]=1;uibuild_fold(x,c->pred==UIBUILD_PRED_TOKEN?(uint64_t)(value!=0):value,1);
+    InterlockedIncrement64(&uibuild_records_ran);
     for(unsigned i=0;c->spec[i] && i<UIBUILD_ARGS;i++) if(c->spec[i]=='I' || c->spec[i]=='i') mpp_cmd_note(slot,a[i]);   /* ships it names: the slot's calls */
     char text[48]="";
     if(reason) {size_t k=0;for(;reason[k] && k<sizeof(text)-1;k++) text[k]=(char)(reason[k]==' ' || reason[k]==','?'_':reason[k]);text[k]=0;}

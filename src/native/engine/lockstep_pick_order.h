@@ -273,7 +273,7 @@ static int po_arm(int mode) {
     if(!stats.active || !boot_mode || boot_phase || stats.issued || GetCurrentThreadId()!=ui_thread) return 0;
     for(unsigned i=0;i<PO_TARGETS;i++) if(po_state_of(i)!=0) {po_stage="pins";return 0;}
     if(!po_pins()) {po_stage="pins";return 0;}
-    if(!po_ring) po_ring=VirtualAlloc(NULL,sizeof(po_row_t)*PO_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!po_ring) {po_ring=VirtualAlloc(NULL,sizeof(po_row_t)*PO_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(po_ring);}
     if(!po_page) po_page=po_alloc_page();
     if(!po_ring || !po_page) {po_stage="page";return 0;}
     DWORD old,ignored;if(!VirtualProtect(po_page,0x1000,PAGE_READWRITE,&old)) {po_stage="page";return 0;}

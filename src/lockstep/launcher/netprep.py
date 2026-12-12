@@ -113,7 +113,7 @@ def running(state, now=None, alive=None):
     if not isinstance(state, dict) or state.get('state') != 'running':
         return False
     pid = state.get('pid')
-    if not isinstance(pid, int) or not (alive or lobby.pid_alive)(pid):
+    if not isinstance(pid, int) or not (alive or launcher_alive(state))(pid):
         return False
     try:
         updated = float(state.get('updated') or 0)
@@ -142,6 +142,12 @@ def page_view(kit, state=None, now=None):
     return LINES, {'what': 'prepare', 'done': done}
 
 
+def launcher_alive(data):
+    """pid -> True when the launcher a state or busy mark names still runs: that very process (the 'stamp' it wrote:
+    creation time and image), not a pid Windows gave to another program since (12 Dec); an older file: a Python."""
+    return lambda pid: lobby.same_process(pid, data.get('stamp'), ('python',))
+
+
 # ---- the busy marks of the launchers of this kit ----
 def mark_busy(kit, phase, pid=None):
     """This process's page is in phase: a busy one is marked (busy/<pid>.json), an idle one takes its mark away."""
@@ -150,7 +156,8 @@ def mark_busy(kit, phase, pid=None):
         if phase in IDLE_PHASES:
             path.unlink(missing_ok=True)
         else:
-            write_json(path, {'pid': pid or os.getpid(), 'phase': str(phase), 'updated': time.time()})
+            write_json(path, {'pid': pid or os.getpid(), 'phase': str(phase), 'updated': time.time(),
+                              'stamp': lobby.process_stamp(pid or os.getpid())})
     except OSError:
         pass
 
@@ -171,7 +178,7 @@ def busy(kit, own=None, alive=None, now=None):
             fresh = now - float(data.get('updated') or 0) < BUSY_STALE_S
         except (TypeError, ValueError):
             fresh = False
-        if not isinstance(pid, int) or not fresh or not (alive or lobby.pid_alive)(pid):
+        if not isinstance(pid, int) or not fresh or not (alive or launcher_alive(data))(pid):
             try:
                 path.unlink()
             except OSError:
@@ -362,7 +369,8 @@ class Preparer:
             stop_path(self.kit).unlink(missing_ok=True)
         except OSError:
             pass
-        self.state = {'state': 'running', 'pid': os.getpid(), 'key': key(self.kit), 'gate': self.gate_part(), 'done': 0.0,
+        self.state = {'state': 'running', 'pid': os.getpid(), 'stamp': lobby.process_stamp(os.getpid()),
+                      'key': key(self.kit), 'gate': self.gate_part(), 'done': 0.0,
                       'started': now, 'updated': now, 'failures': failures, 'stage': 'announced'}
         self.write()
         self.thread = threading.Thread(target=self.run, name='netplay-prepare', daemon=True)

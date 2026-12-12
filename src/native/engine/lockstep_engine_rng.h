@@ -40,7 +40,18 @@
  * call 0xea1d9a (the motion watch may route that one) with our displacement
  * read as the original, and Random::FloatRange 0x14ddc90. Written by CAS at
  * arm (before the first admitted frame), re-checked every gate tick (stop
- * reason 136), restored at stop. */
+ * reason 136), restored at stop.
+ *
+ * The chain's first event (desync-8, 12 Dec): NavigationController's attach 0xea8cf0 (a controller binds to a ship: the
+ * load's vfunc54, SetOwner vfunc35, PlayerController vfunc35 when a player takes its ship) posts the first one at
+ * now + 8.0 + Random::FloatRange(TLS+0x318, 2.0) (call 0xea90dc; the ship in r12 = [controller+0x28] from 0xea90ab), from
+ * the thread's word as well: the 28 Nov Linux finding's Windows twin. A continue of the live test rig (L4a round 2, three
+ * clients) split at step 1 on slot 1's ship, the host's own player's: the host's controller of that ship had its first
+ * refresh due at 34.13 s, the joiners' at 35.31 s (NAV_CADENCE_ROW params_due). The attach draw takes the same keyed
+ * stream (erng_run) through a second trampoline (mov r8, r12), and outside an admitted frame or the snapshot's load (a
+ * session's boot before them: a player's take of its ship around the load) from (0, ship key) in a stream of its own
+ * (ERNG_ATTACH_STREAM): every client's attach of a ship draws the same delay wherever its frame is. Optional: a site whose
+ * bytes are not as pinned is left native (attach=pins in the status) and the listener's site still arms. Counted attach=. */
 /* ERNG_OWN_PLATFORM (linux/gate_engine_rng.h): the domain, the counters and the status are shared; the draw site,
  * the keyed draw's form, the pins, the page and the patch are the platform's own. */
 #define ERNG_DOMAIN 0x454e47524546524eULL /* "ENGREFRN" */
@@ -58,6 +69,13 @@ static uint64_t erng_keyed,erng_native,erng_unmapped,erng_fallback,erng_load;
 static volatile LONG64 erng_failures;
 static const char *erng_stage="idle";
 #define ERNG_LOAD_STREAM 2u   /* the snapshot load's draws: (0, key, 2, 0, class); the fallback (0, 0, vtable, 3, none) */
+#define ERNG_ATTACH_STREAM 4u /* the attach's draws outside an admitted frame or the snapshot load (a session's boot) */
+#ifndef ERNG_OWN_PLATFORM
+#define ERNG_ATTACH_SITE 0xea90dcu  /* call Random::FloatRange in NavigationController attach 0xea8cf0 */
+#define ERNG_ATTACH_TRAMPOLINE 0x40u /* its trampoline's offset on the page */
+#endif
+static int erng_attach_installed,erng_attach_done;static const char *erng_attach_stage="off";
+static uint64_t erng_attach_keyed;
 /* The frame a keyed draw belongs to (both platforms): an admitted frame, *tick its tick and *stream 0, or the session
  * snapshot's load (boot phase 2: X4's boot event passes at the frozen load time), *tick 0 and *stream ERNG_LOAD_STREAM
  * (counted load=); 0 for any other frame (the thread's word). */
@@ -88,6 +106,27 @@ static float erng_run(erng_draw_fn draw,uint64_t *word,float range,const void *s
 static float erng_draw(uint64_t *word,float range,void *ship) {
     return erng_run((erng_draw_fn)(void *)(X4P(ERNG_DRAW)),word,range,ship);
 }
+/* The attach's draw: the listener's rule in a frame it keys; in a session's boot before them (boot mode, phases 0 and 1) from
+ * (0, ship key) in ERNG_ATTACH_STREAM (the class fallback likewise); else (no session) the thread's word. */
+static float erng_attach_run(erng_draw_fn draw,uint64_t *word,float range,const void *ship) {
+    ++erng_attach_keyed;
+    if(!(stats.active && boot_mode && boot_phase<2)) return erng_run(draw,word,range,ship);   /* erng_run's frames, or none */
+    uint64_t runtime=0,key=0;unsigned klass=WORLD_KEY_NONE;
+    if(ship && read_local((const unsigned char*)ship+8,&runtime,8) && runtime) key=world_identity_key(runtime,&klass);
+    if(!key) {
+        void *vt=NULL;uintptr_t base=(uintptr_t)image;
+        if(ship && read_local(ship,&vt,8) && (uintptr_t)vt>=base && (uintptr_t)vt<X4B(base,0x6fa9000)) {
+            uint64_t state=lockstep_seed(ERNG_DOMAIN,0,0,(uint64_t)(X4RB(base,(uintptr_t)vt)),1+ERNG_ATTACH_STREAM,WORLD_KEY_NONE);++erng_fallback;
+            return draw(&state,range);
+        }
+        ++erng_unmapped;return draw(word,range);
+    }
+    uint64_t state=lockstep_seed(ERNG_DOMAIN,0,key,ERNG_ATTACH_STREAM,0,klass);++erng_keyed;
+    return draw(&state,range);
+}
+static float erng_attach_draw(uint64_t *word,float range,void *ship) {
+    return erng_attach_run((erng_draw_fn)(void *)(X4P(ERNG_DRAW)),word,range,ship);
+}
 /* mov r8, rsi; jmp [rip]; abs64 erng_draw */
 static void erng_write_trampoline(unsigned char *p) {
     static const unsigned char code[9]={0x4c,0x8b,0xc6,0xff,0x25,0,0,0,0};void *t=(void*)erng_draw;
@@ -95,6 +134,47 @@ static void erng_write_trampoline(unsigned char *p) {
 }
 static int erng_trampoline_ok(const unsigned char *p) {
     unsigned char want[17];erng_write_trampoline(want);return p && !memcmp(p,want,17);
+}
+/* mov r8, r12; jmp [rip]; abs64 erng_attach_draw */
+static void erng_write_attach_trampoline(unsigned char *p) {
+    static const unsigned char code[9]={0x4d,0x8b,0xc4,0xff,0x25,0,0,0,0};void *t=(void*)erng_attach_draw;
+    memcpy(p,code,9);memcpy(p+9,&t,8);
+}
+static int erng_attach_trampoline_ok(const unsigned char *p) {
+    unsigned char want[17];erng_write_attach_trampoline(want);return p && !memcmp(p,want,17);
+}
+static int32_t erng_attach_rel(const void *target) {return (int32_t)((intptr_t)target-(intptr_t)(X4P(ERNG_ATTACH_SITE)+5));}
+/* 0 original, 1 ours, -1 anything else. */
+static int erng_attach_state(void) {
+    unsigned char now[5];if(!read_local(X4P(ERNG_ATTACH_SITE),now,5) || now[0]!=0xe8) return -1;
+    int32_t d;memcpy(&d,now+1,4);
+    if(d==erng_attach_rel(X4P(ERNG_DRAW))) return 0;
+    if(erng_page && d==erng_attach_rel(erng_page+ERNG_ATTACH_TRAMPOLINE)) return 1;
+    return -1;
+}
+/* What the trampoline relies on, instruction by instruction (no rip-relative byte: the same on both builds): r12 = the
+ * controller's ship (0xea90ab mov r12,[rdi+0x28]), kept to the call (only a TLS init call between: r12 is callee-saved), rcx
+ * = the thread word (0xea90cc mov ecx,0x318; add rcx,r15), and after the call the game time (0xea90e1 mov eax,0x300). */
+static int erng_attach_pins(void) {
+    return erng_attach_state()>=0 && !memcmp(X4P(0xea90ab),"\x4c\x8b\x67\x28",4) &&
+           !memcmp(X4P(0xea90cc),"\xb9\x18\x03\x00\x00\x49\x03\xcf",8) && !memcmp(X4P(0xea90e1),"\xb8\x00\x03\x00\x00",5);
+}
+static int erng_attach_cas(int32_t expected,int32_t value) {
+    unsigned char e[4],v[4];memcpy(e,&expected,4);memcpy(v,&value,4);return view_cas_bytes(ERNG_ATTACH_SITE+1,e,v,4);
+}
+/* With the listener's site, on its page (optional: refused, the attach stays native). */
+static int erng_attach_arm(void) {
+    if(!erng_page) {erng_attach_stage="page";return 0;}
+    if(!erng_attach_pins() || erng_attach_state()!=0) {erng_attach_stage="pins";return 0;}
+    DWORD old,ignored;if(!VirtualProtect(erng_page,0x1000,PAGE_READWRITE,&old)) {erng_attach_stage="page";return 0;}
+    erng_write_attach_trampoline(erng_page+ERNG_ATTACH_TRAMPOLINE);
+    if(!VirtualProtect(erng_page,0x1000,PAGE_EXECUTE_READ,&ignored)) {erng_attach_stage="page";return 0;}
+    FlushInstructionCache(GetCurrentProcess(),erng_page,0x1000);
+    if(!erng_attach_cas(erng_attach_rel(X4P(ERNG_DRAW)),erng_attach_rel(erng_page+ERNG_ATTACH_TRAMPOLINE))) {erng_attach_stage="cas";return 0;}
+    erng_attach_done=1;erng_attach_installed=1;erng_attach_stage="armed";return 1;
+}
+static int erng_attach_owned(void) {
+    return !erng_attach_done || (erng_attach_state()==1 && erng_attach_trampoline_ok(erng_page+ERNG_ATTACH_TRAMPOLINE));
 }
 /* 0 original, 1 ours, -1 anything else. */
 static int erng_state(void) {
@@ -142,17 +222,21 @@ static int erng_arm(void) {
     FlushInstructionCache(GetCurrentProcess(),erng_page,0x1000);
     erng_keyed=erng_native=erng_unmapped=erng_fallback=erng_load=0;erng_failures=0;erng_restored=0;
     if(!erng_cas(erng_rel(X4P(ERNG_DRAW)),erng_rel(erng_page))) {erng_stage="cas";return 0;}
-    erng_done=1;erng_installed=1;erng_stage="armed";return 1;
+    erng_done=1;erng_installed=1;erng_stage="armed";
+    erng_attach_keyed=0;(void)erng_attach_arm();
+    return 1;
 }
-static int erng_owned(void) {return !erng_done || (erng_state()==1 && erng_trampoline_ok(erng_page));}
+static int erng_owned(void) {return (!erng_done || (erng_state()==1 && erng_trampoline_ok(erng_page))) && erng_attach_owned();}
 /* Main-thread tick check; any failure stops the gate with reason 136. */
 static int erng_check(void) {
     if(InterlockedCompareExchange64(&erng_failures,0,0)) return 0;
-    const char *why=!erng_owned()?"site_changed":!erng_pins()?"block_changed":NULL;
+    const char *why=!erng_owned()?"site_changed":!erng_pins()?"block_changed":erng_attach_done && !erng_attach_pins()?"attach_changed":NULL;
     if(why) {erng_stage=why;InterlockedIncrement64(&erng_failures);return 0;}
     return 1;
 }
 static void erng_restore(void) {
+    if(erng_attach_done && erng_attach_state()==1 &&
+       erng_attach_cas(erng_attach_rel(erng_page+ERNG_ATTACH_TRAMPOLINE),erng_attach_rel(X4P(ERNG_DRAW)))) {erng_attach_done=0;erng_attach_installed=0;}
     if(!erng_installed) return;
     if(erng_done && erng_state()==1 && erng_cas(erng_rel(erng_page),erng_rel(X4P(ERNG_DRAW)))) erng_done=0;
     if(!erng_done) {erng_installed=0;erng_restored=1;}
@@ -163,5 +247,7 @@ static int erng_status(char *out,size_t capacity) {
         erng_installed,(unsigned long long)stats.issued,(unsigned long long)erng_keyed,(unsigned long long)erng_native,
         (unsigned long long)erng_unmapped,(unsigned long long)erng_fallback,erng_restored,erng_stage,(long long)erng_failures,
         (unsigned long long)erng_load);
+    if(n>0 && (size_t)n<capacity) n+=snprintf(out+n,capacity-(size_t)n," attach=%d/%s/%llu",erng_attach_installed,erng_attach_stage,
+                                              (unsigned long long)erng_attach_keyed);
     return n>0 && (size_t)n<capacity?n:0;
 }

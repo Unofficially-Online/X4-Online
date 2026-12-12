@@ -24,7 +24,7 @@ static char *mdg_text;
 static int lua_motion_digest_rows(lua_State *L) {
     uint64_t t[6];size_t n=0;
     for(int i=0;i<6;i++) if(!mdg_lua_tick(L,i+1,&t[i])) {p_lua_pushnil(L);return 1;}
-    if(!mdg_text) mdg_text=VirtualAlloc(NULL,MDG_TEXT_BYTES,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!mdg_text) {mdg_text=VirtualAlloc(NULL,MDG_TEXT_BYTES,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(mdg_text);}
     if(accept_ui() && mdg_text && t[0]<=t[1] && t[1]-t[0]<MDG_RING_STEPS) n=mdg_rows_text(t[0],t[1],t[2],t[3],t[4],t[5],mdg_text,MDG_TEXT_BYTES);
     if(n) p_lua_pushlstring(L,mdg_text,n);else p_lua_pushnil(L);
     return 1;

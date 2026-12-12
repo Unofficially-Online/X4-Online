@@ -495,14 +495,28 @@ def explicit_net_delay_ms():
 
 
 def replay_absent(relay_args):
-    """Journal replay (test only, docs/LAUNCHER.md): the slots of `--replay-absent K[,K]` among the relay arguments after `--`;
-    the relay serves them from the journal, so no client starts for them."""
+    """Journal replay (test only, docs/LAUNCHER.md): the slots of `--replay-absent K[,K]` among the relay arguments after `--`
+    (the relay serves them from the journal) and of `--stand-in K[,K]` there (the recorded game's stand-ins: the relay stands
+    in for them again, their ships stay parked); no client starts for either."""
     args = list(relay_args)
-    for i, a in enumerate(args):
-        value = args[i + 1] if a == '--replay-absent' and i + 1 < len(args) else a.partition('=')[2] if a.startswith('--replay-absent=') else None
-        if value is not None:
-            return {int(v) for v in value.split(',') if v.strip()}
-    return set()
+    out = set()
+    for flag in ('--replay-absent', '--stand-in'):
+        for i, a in enumerate(args):
+            value = args[i + 1] if a == flag and i + 1 < len(args) else a.partition('=')[2] if a.startswith(flag + '=') else None
+            if value is not None:
+                out |= {int(v) for v in value.split(',') if v.strip()}
+                break
+    return out
+
+
+def replay_inputs_env(relay_args):
+    """A journal replay's X4 takes its own slot's proposal from the permit (lockstep_adaptive.h adapt_replay): with
+    `--replay-journal` among the relay arguments X4LAN_REPLAY_INPUTS=1 goes into this launcher's environment, which every
+    client inherits (steam.client_environment), so an empty or missing setting no longer stops the replay at 56."""
+    if any(str(a) == '--replay-journal' or str(a).startswith('--replay-journal=') for a in relay_args):
+        os.environ['X4LAN_REPLAY_INPUTS'] = '1'
+        return True
+    return False
 
 
 def relay_command(o, port, token, run):
@@ -1188,6 +1202,9 @@ def run(o: Options, log=print):
     run_dir = o.runs / time.strftime('%Y%m%d-%H%M%S')
     run_dir.mkdir(parents=True)
     absent = replay_absent(o.relay_args) | set(o.gone_at_start)   # (a join game's slots nobody plays at the start)
+    if replay_inputs_env(o.relay_args):
+        log('journal replay: X4LAN_REPLAY_INPUTS=1 for every client'
+            + (f'; no client for slot(s) {",".join(map(str, sorted(absent)))}' if absent else ''))
     local = [o.solo] if o.solo is not None else [k for k in range(1, o.clients + 1)
                                                 if k not in remote and k not in opened and k not in absent]
     if not local:

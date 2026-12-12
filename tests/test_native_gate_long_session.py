@@ -279,6 +279,9 @@ class LongSessionPage(unittest.TestCase):
         g, drawn = self.page(1, "{flagged = false}")   # the host's (10 Dec): its way out of a stuck game, asked once
         drawn.press('Resync')
         self.assertEqual(g.started, 0)
+        drawn.press('Yes, restart')                    # the same press clicked twice (lobbyfix-1): not a confirmation
+        self.assertEqual(g.started, 0)
+        g.clock = 102
         drawn.press('Yes, restart')
         self.assertEqual(g.started, 1)
 

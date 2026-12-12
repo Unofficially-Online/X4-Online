@@ -94,6 +94,7 @@ class GameHost:
         self.away = {}             # slot -> (step, monotonic time): left for X4's restart or with an error
         self.host_name = ''        # the host's chat name, and a continued game's slot_info (netplay.slot_info): the
         self.slot_info = []        # 'here' lines and the host's page show whose player each slot was (9 Dec)
+        self.prepared = None       # the host's prepared game's fingerprint (prepfinger): every joiner compares its own
         # Drop-in slots of a game on this PC's own relay (LAN or direct, 11 Dec; docs/NETPLAY.md "Drop-in games without
         # the server"): not part of the common load; before the start they are given after the common load's slots, after
         # it only they are. A drop-in player gets a late start (hotjoin.hot_join against this PC's relay) once it is ready
@@ -246,6 +247,8 @@ class GameHost:
         for slot, player in list(self.players.items()):
             for message in player.lines.poll():
                 if isinstance(message, dict) and message.get('ready'):
+                    if not player.ready:
+                        self.note_prepared(slot, message)
                     player.ready = True
                     player.page = message.get('page') is True
                     if slot in self.late_slots() and getattr(self, 'late_start', None) is not None:
@@ -343,16 +346,36 @@ class GameHost:
             return
         self.admit(lines, ip, local, hello)
 
+    def note_prepared(self, slot, message):
+        """The host's log (and so its report record) says whether a joiner's prepared game equals its own: the
+        joiner's fingerprint in its ready message (LAN) or check-in (a master game in direct mode)."""
+        from . import prepfinger
+        theirs = message.get('prepared') if isinstance(message, dict) else None
+        if not self.prepared:
+            return
+        if not isinstance(theirs, dict):
+            self.log(f'netplay: player {slot}: prepared games equal: not known (the player sent no fingerprint)')
+            return
+        why = prepfinger.first_difference(theirs, self.prepared, slot)
+        self.log(f'netplay: player {slot}: prepared games equal: ' + ('yes' if why is None else f'no: {why}') +
+                 f' (host {self.prepared.get("digest")}, player {theirs.get("digest")})')
+
     def check_in(self, lines, ip, hello):
         """A master game's player says where it sends from: its address goes into the relay's allow list."""
         slot = hello.get('slot')
         if not self.game_id or hello.get('checkin') != self.game_id or slot not in self.checkin_slots:
             self.refuse(lines, ip, 'not a player of this game')
             return
+        first = slot not in self.checked_in
         self.checked_in[slot] = ip
         if self.allow.add(ip):
             self.log(f'netplay: player {slot} checked in from {ip}')
-        self.answer(lines, {'ok': True, 'checked_in': slot})
+        if first:
+            self.note_prepared(slot, hello)
+        answer = {'ok': True, 'checked_in': slot}
+        if self.prepared:   # a master game's joiner compares its prepared game before its load (prepfinger)
+            answer['prepared'] = self.prepared
+        self.answer(lines, answer)
         lines.sock.close()
 
     def load_query(self, lines, ip, hello):
@@ -424,6 +447,8 @@ class GameHost:
         if self.files and not legacy:
             answer['files'] = self.files
             answer['file_port'] = self.file_port
+        if self.prepared and not legacy:   # an older joiner ignores it
+            answer['prepared'] = self.prepared
         if self.answer(lines, answer):
             name = netplay_name(hello.get('name')) if not legacy else ''
             self.players[slot] = Player(lines, ip, local, ready=legacy, legacy=legacy, name=name)
@@ -617,9 +642,13 @@ def ask(sock, message, timeout):
     return lines, lines.wait(timeout)
 
 
-def check_in(addresses, game_id, slot, timeout=CONNECT_TIMEOUT_S, log=print):
+def check_in(addresses, game_id, slot, timeout=CONNECT_TIMEOUT_S, log=print, answers=None, prepared=None):
     """A master game's joiner in direct mode: check in at the host's lobby, at the first address that takes it. The
-    address that worked is the one this PC's game sends to. None when none did."""
+    address that worked is the one this PC's game sends to. None when none did. prepared: this PC's prepared game's
+    fingerprint (prepfinger), for the host's log and record."""
+    hello = {'checkin': game_id, 'slot': slot}
+    if prepared:
+        hello['prepared'] = prepared
     for host, port in addresses:
         try:
             sock, address, _ = connect_first([(host, port)], timeout, log)
@@ -628,11 +657,13 @@ def check_in(addresses, game_id, slot, timeout=CONNECT_TIMEOUT_S, log=print):
             continue
         with sock:
             try:
-                _, answer = ask(sock, {'checkin': game_id, 'slot': slot}, timeout + 3)
+                _, answer = ask(sock, hello, timeout + 3)
             except OSError as error:
                 log(f'netplay: no check-in at {address}:{port}: {error}')
                 continue
         if isinstance(answer, dict) and answer.get('ok'):
+            if answers is not None:   # the host's answer (its prepared game's fingerprint) for the caller
+                answers.append(answer)
             return address
         why = answer.get('why') if isinstance(answer, dict) else 'no answer'
         log(f'netplay: the host at {address}:{port} refused the check-in: {why}')

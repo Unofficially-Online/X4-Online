@@ -118,7 +118,7 @@ class ClaimTests(unittest.TestCase):
     @unittest.skipUnless(FFI_H.is_file(), 'x4-re data/x4_ffi.h not at hand')
     def test_every_spec_matches_the_stock_prototype(self):
         text = FFI_H.read_text(encoding='utf-8', errors='replace')
-        letters = {'UniverseID': 'IiBQ', 'BuildTaskID': 'tu', 'NPCSeed': 'u', 'int64_t': 'u', 'bool': 'bk', 'const char*': 'sz',
+        letters = {'UniverseID': 'IiBQ', 'BuildTaskID': 'tuK', 'NPCSeed': 'u', 'int64_t': 'u', 'bool': 'bk', 'const char*': 'sz',
                    'UIPosRot': 'P', 'Coord3D': 'C', 'UILoadout2': 'L', 'CrewTransferInfo2': 'T', 'AddBuildTask6Container*': 'X',
                    'GenericActor': 'G', 'NPCSeed*': 'N', 'CrewTransferContainer*': 'R', 'uint32_t': 'nu',
                    'uint32_t*': 'W', 'int32_t*': 'w'}
@@ -403,6 +403,39 @@ class StationMenuTests(unittest.TestCase):
           return first..' '..second..' '..third..' '..table.concat(drawn,',')
         end)()''')
         self.assertEqual(out, '10.2/nil nil/nil nil/true/1 node,whole')
+
+    def test_the_own_new_plot_row_names_every_input_of_the_buy_licence_button(self):
+        # a report of 12 Dec 2026 (player 2 could not click the Buy licence button): the clicking client logs the
+        # menu's plot record after its own ReserveBuildPlot landed; another slot's plot logs nothing; slots 2, 3 and 8
+        lua, _ = lua_client()
+        out = lua.eval(r'''(function()
+          local K=X4LAN_UI_BUILD_CORE
+          local rows,lines={},{}
+          local function client(own,mode)
+            local map={name='MapMenu',shown=true,mode=mode,infoTableMode='plots',plotData={placed=false}}
+            map.updatePlotData=function(id,_) map.plotData={component=id,placed=true,fullypaid=false,isinownedspace=true,affordable=false,price=52000} end
+            map.refreshInfoFrame=function() end
+            local env={getElapsedTime=function() return 1 end,ConvertStringTo64Bit=function(s) return 'id'..s end,GetPlayerMoney=function() return 40000 end}
+            return {menus=function() return {map} end,env=env,own_slot=own,log=function(r) rows[#rows+1]=r end},map
+          end
+          for _,own in ipairs({2,3,8}) do
+            local p=client(own,'selectbuildlocation')
+            K.applied({},p,own,{'ReserveBuildPlot=1813990'})
+            K.applied({},p,1,{'ReserveBuildPlot=1813991'})          -- another player's plot: no row on this client
+            p=client(own,nil)                                       -- the map left plot placement: said, nothing selected
+            K.applied({},p,own,{'ReserveBuildPlot=1813992'})
+            p=client(own,'selectbuildlocation')                     -- X4 answered 0 at the apply
+            K.applied({},p,own,{'ReserveBuildPlot=0'})
+          end
+          return table.concat(rows,'\n')
+        end)()''')
+        rows = out.split('\n')
+        self.assertEqual(len(rows), 9, out)
+        for i, own in enumerate((2, 3, 8)):
+            self.assertEqual(rows[3*i], f'UI_BUILD_PLOT slot={own} plot=1813990 how=selected component=id1813990 placed=true '
+                             'fullypaid=false owned_space=true affordable=false price=52000 money=40000')
+            self.assertIn(f'slot={own} plot=1813992 how=mode_nil component=nil placed=false', rows[3*i+1])
+            self.assertIn(f'slot={own} plot=0 how=no_plot ', rows[3*i+2])
 
     def test_a_station_call_is_named_by_what_it_changes(self):
         lua, _ = lua_client()

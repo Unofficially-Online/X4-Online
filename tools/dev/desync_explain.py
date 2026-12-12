@@ -369,7 +369,10 @@ def census_story(folder_a, folder_b, x4=None):
                 names.update(census_record_diff.class_names(x4, {r[2] for r in rows}))
             except Exception:   # noqa: BLE001 - a name is a help, not needed
                 pass
-        return tick, [(saved, side, names.get(kind, kind), parent, domains) for saved, side, kind, parent, domains in rows]
+        # record 2 (12 Dec): a differing raw health value is named with the domains (hull=A|B)
+        return tick, [(saved, side, names.get(kind, kind), parent,
+                       domains + [f'{field}={p}|{q}' for field, (p, q) in ((raw[0] if raw else None) or {}).items()])
+                      for saved, side, kind, parent, domains, *raw in rows]
     return None
 
 

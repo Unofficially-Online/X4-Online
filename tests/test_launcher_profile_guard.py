@@ -62,3 +62,108 @@ class DocumentsFolder(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LockedFile(unittest.TestCase):
+    """12 Dec (rc2's start check, a restarting resync): the host's 'HostJob failed at starting': the profile wipe raised
+    WinError 32 on x4ls-c1.log, held by another program; round 2 never started. A file merely in use no longer stops the
+    start: the wipe is tried again, then the file is set aside, emptied (a log) or kept, one line each; only a file X4
+    reads at its start that cannot even be set aside stops it (ProfileLocked)."""
+
+    def setUp(self):
+        import os
+        self.os = os
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.path = self.root / str(profile.PROFILES[0])
+        (self.path / 'save').mkdir(parents=True)
+        (self.path / 'x4ls-c1.log').write_text('Entering startmenu\nthe last round\n')
+        (self.path / 'config.xml').write_text('<old/>')
+        (self.path / 'save' / 'old.xml.gz').write_bytes(b'old save')
+        for name, value in (('LOCKED_WAIT_S', 0.2), ('LOCKED_EVERY_S', 0.05)):
+            patcher = mock.patch.object(profile, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def lock(self, *names, rename=False):
+        """os.unlink (and os.replace unless rename) refused for these file names, as Windows refuses a file in use;
+        the whole-tree wipe refused while any of them is there."""
+        real_unlink, real_replace = self.os.unlink, self.os.replace
+
+        def unlink(target, *a, **k):
+            if Path(target).name in names:
+                raise PermissionError(32, 'The process cannot access the file because it is being used by another process',
+                                      str(target))
+            return real_unlink(target, *a, **k)
+
+        def replace(src, dst, *a, **k):
+            if Path(src).name in names and not rename:
+                raise PermissionError(32, 'in use', str(src))
+            return real_replace(src, dst, *a, **k)
+
+        def remove_tree(path):
+            if any(p.name in names for p in Path(path).rglob('*')):
+                raise PermissionError(32, 'in use', str(path))
+            return profile.shutil.rmtree(path)
+        for target, value in ((self.os, ('unlink', unlink)), (self.os, ('replace', replace)),
+                              (profile, ('remove_tree', remove_tree))):
+            patcher = mock.patch.object(target, value[0], value[1])
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_locked_log_is_emptied_and_the_profile_is_made(self):
+        self.lock('x4ls-c1.log')
+        path = profile.prepare(profile.PROFILES[0], ['x'], root=self.root)
+        self.assertNotIn('<old/>', (path / 'config.xml').read_text())       # the profile is made fresh
+        self.assertFalse((path / 'save' / 'old.xml.gz').exists())         # what could go went
+        self.assertEqual((path / 'x4ls-c1.log').read_text(), '')          # the old round's log: emptied
+        line = 'profile: x4ls-c1.log is in use by another program: emptied; the session starts anyway'
+        self.assertEqual(profile.locked_notes, [line])
+        self.assertIn(line, profile.last_note)
+
+    def test_a_lock_that_ends_during_the_wait_leaves_no_line(self):
+        calls = []
+        real = profile.remove_tree
+
+        def remove_tree(path):
+            calls.append(path)
+            if len(calls) < 3:
+                raise PermissionError(32, 'in use', str(path))
+            return real(path)
+        with mock.patch.object(profile, 'remove_tree', remove_tree):
+            path = profile.prepare(profile.PROFILES[0], ['x'], root=self.root)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(profile.locked_notes, [])
+        self.assertFalse((path / 'x4ls-c1.log').exists())
+
+    def test_a_locked_save_is_set_aside(self):
+        self.lock('old.xml.gz', rename=True)
+        path = profile.prepare(profile.PROFILES[0], ['x'], root=self.root)
+        self.assertFalse((path / 'save' / 'old.xml.gz').exists())
+        aside = list((path / 'save').glob('old.xml.gz.in-use-*'))
+        self.assertEqual(len(aside), 1)
+        self.assertIn('profile: save/old.xml.gz is in use by another program: set aside as old.xml.gz.in-use-',
+                      profile.locked_notes[0])
+
+    def test_a_locked_file_x4_reads_that_cannot_be_set_aside_stops_the_start(self):
+        self.lock('old.xml.gz')
+        with self.assertRaises(profile.ProfileLocked) as stopped:
+            profile.prepare(profile.PROFILES[0], ['x'], root=self.root)
+        self.assertIn('save/old.xml.gz in the X4 profile', str(stopped.exception))
+
+    def test_a_log_that_cannot_be_emptied_is_kept(self):
+        def no_open(*a, **k):
+            raise PermissionError(32, 'in use')
+        with mock.patch.object(profile, 'open', no_open, create=True), \
+                mock.patch.object(self.os, 'replace', side_effect=PermissionError(32, 'in use')):
+            line = profile.locked_note(self.path / 'x4ls-c1.log', self.path)
+        self.assertEqual(line, 'profile: x4ls-c1.log is in use by another program: kept; the session starts anyway')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'a real lock: Windows refuses to delete a file another handle holds')
+    def test_a_real_open_log_on_windows(self):
+        with open(self.path / 'x4ls-c1.log', 'rb'):   # another program reading the log (a log copier)
+            path = profile.prepare(profile.PROFILES[0], ['x'], root=self.root)
+            self.assertTrue((path / 'config.xml').exists())
+            self.assertEqual(len(profile.locked_notes), 1)
+            self.assertIn('x4ls-c1.log is in use by another program', profile.locked_notes[0])

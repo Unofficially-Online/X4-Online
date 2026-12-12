@@ -517,6 +517,12 @@ ROW_DEFAULT_SKIPPED = re.compile(r'NATIVE_GATE ERROR DEFAULT_SKIPPED key=(\S+)')
 ROW_STACK = re.compile(r'NATIVE_GATE DEFAULTS_STACK digest=([0-9a-f]+)')
 ROW_PLAN = re.compile(r'NATIVE_GATE (ADAPTIVE_PLAN|ADAPTIVE_SCHEDULE) (.*)')
 ROW_GAMESTART = re.compile(r"gamestart '([^']+)' started in ([0-9.]+) \((\d+)\)")
+# The rendering at the desync (log-1, 12 Dec: the two open splits of 0.26.5.5 came between two different PCs): the gate's
+# last RENDER_FRAMES and RENDER_DISPLAY status rows (frames per step, refresh, the window's mode), and the rows the probe
+# wrote when this PC heard of the split (DESYNC_RENDER: frame rate, focus; DESYNC_DAMAGE_RING: the damage ring's dump).
+ROW_RENDER = re.compile(r'NATIVE_GATE (RENDER_FRAMES|RENDER_DISPLAY|DESYNC_RENDER|DESYNC_DAMAGE_RING) (.*)')
+RENDER_KEYS = {'RENDER_FRAMES': 'frames', 'RENDER_DISPLAY': 'display', 'DESYNC_RENDER': 'at_desync', 'DESYNC_DAMAGE_RING': 'damage_ring'}
+RENDER_FIELDS_MAX = 64                # fields kept of one row
 FIELD = re.compile(r'\b([a-z_]+)=([^\s=]+)')
 PLAN_FIELDS = ('epoch', 'k', 'pilot_delay', 'kmax', 'lag', 'pings', 'resends', 'stale', 'duplicates', 'gaps', 'ahead_max')
 RELAY_PLAN = re.compile(r'NATIVE_GATE PLAN (.*)')
@@ -583,6 +589,11 @@ def log_facts(path, head=LOG_HEAD, tail=LOG_TAIL):
                              'explicit_keys': keys['DEFAULTS_EXPLICIT'], 'off_keys': keys['DEFAULTS_EXPLICIT_OFF'],
                              'skipped_keys': sorted(set(ROW_DEFAULT_SKIPPED.findall(after))),
                              'stack_digest': stack[0] if stack else None, 'applied_keys': keys['DEFAULTS_APPLIED']}
+    render = {}
+    for kind, fields in ROW_RENDER.findall(head) + ROW_RENDER.findall(tail):   # the last row of each kind
+        render[RENDER_KEYS[kind]] = dict(list(FIELD.findall(fields))[:RENDER_FIELDS_MAX])
+    if render:
+        found['render'] = render
     plans = ROW_PLAN.findall(head) + ROW_PLAN.findall(tail)
     if plans:
         first = dict(FIELD.findall(plans[0][1]))
@@ -785,7 +796,7 @@ def report_files(sources, meta, scrubber=None, now=None):
     path = game_log(sources, run, context)
     log_found = safe(log_facts, path, default={}) if path is not None else {}
     x4 = machine['x4'] = dict(machine.get('x4') or {})
-    x4['log'] = {name: log_found.get(name) for name in ('x4_build', 'x4_version', 'gamestart', 'worker_layout')}
+    x4['log'] = {name: log_found.get(name) for name in ('x4_build', 'x4_version', 'gamestart', 'worker_layout', 'render')}
     if isinstance(hardware.get('cpu'), dict) and log_found.get('worker_layout'):
         hardware['cpu'] = {**hardware['cpu'], 'x4_native_workers': log_found['worker_layout']['native_workers']}
     mod = machine['mod'] = dict(machine.get('mod') or {})

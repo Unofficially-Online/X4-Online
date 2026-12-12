@@ -183,6 +183,50 @@
  *             a require_docked part of a ship that is not docked (no docking bay, class 0x28, above it) neither. The toggle
  *             and its new runtime ID come at the same tick, in the same order, on every client. No list entry for the
  *             presser at the part but one for player 1: the toggle runs on player 1 (counted p1=). Status parts=.
+ *   bench     a crafting bench (12 Dec 2026, a live game: the crafting bench did nothing; its Use, an instant
+ *             action, was refused by the guard, args=action/class2b45ba8, so the crafting menu never opened, for any
+ *             player). [F 9.00] U::ActivateInventoryWorkbenchAction (vtable 0x2b45ba8): its execute (35ec00) asks the
+ *             action's possible (35dff0, U::ActivateWorkbenchAction's: X4's player's frame pick on the bench, within 4 m)
+ *             and then only opens the UI menu "CraftingMenu" (this client's UI), as the transporter's terminal opens its
+ *             menu. So for slot 1 and a walking slot 2..N X4's own perform runs on the clicking client (in the presentation
+ *             scope the UI is in: X4's own check decides as for its own player), no event of this module. The menu's Craft
+ *             is the inventory family's event (native_gate_ui_inventory_core.lua, CraftingMenu.buttonInventoryCraft, kind
+ *             craft), applied by every client in the slot's scope.
+ *   consoles  the other actions whose execute only opens a menu of this client's UI ([F 9.00], each read: its possible, then
+ *             the menu's arguments made of reads, then X4's UI dispatch of the menu's name; nothing of the world changes),
+ *             refused like the bench until 12 Dec (uics_local_menus[]): the equipment-mod workbench (U::ActivateWorkbenchAction
+ *             35e410: ShipConfigurationMenu; its mods are the build family's buttonInstallMod), a trader's inventory console
+ *             (U::ActivateInventoryConsoleAction 360cd0: InventoryTraderMenu with the console's control entity; its Confirm
+ *             is the inventory family's trade), the map console (U::ActivateMapConsoleAction 362530: MapMenu), a docking
+ *             bay's ship console (U::ActivateShipConsoleAction 35f230: InteractMenu for the ship there), the venture
+ *             console (U::ActivateVentureConsoleAction 35fee0: MapMenu in its venture mode), the station editor console
+ *             (U::ActivateStationEditorConsoleAction 361ae0: MapMenu in its plots mode; the build family's plot and plan
+ *             buttons), and two actions of a target, Info (U::InfoAction 35a540) and Trade (U::ContainerTradeAction
+ *             35ae20), each MapMenu. The consoles are on foot: slot 1, or a walking slot 2..N; Info and Trade any slot.
+ *             Each runs X4's own perform on the clicking client, no event; the menu's own buttons are their families'.
+ *             Not here (they change the world, each needs an event of this module performed in the slot's scope at the
+ *             apply, as the bombs; the crate and the lockbox below are): U::OpenScenarioMenuAction (368520:
+ *             Player::EnterScenarioConsole 740ff0 writes the player's blackboard), the Toggle*Action family (363d50:
+ *             the component's activate / deactivate), U::TowObjectAction, U::ProcessRecyclableAction,
+ *             U::EjectRecyclableAction, U::TriggerAnimationAction (events posted), U::TeleportLuaAction (Player::TeleportTo),
+ *             U::ToggleMatchSpeedAction. Status consoles=<menus opened> (the bench included).
+ *   crate     a crate on foot (12 Dec 2026, the console audit). [F 9.00] U::OpenCrateAction (vtable 0x2b5b9d8): its possible
+ *             (3627e0) wants the crate (class 0x1b) with something in it (+0x288 wares, +0x290 money, +0x298..+0x2a0 data)
+ *             and X4's player's FRAME PICK on it (+0x6c80 / +0x6c88, this client's camera) within 4 m; its execute (3628b0)
+ *             then calls the crate's vfunc 905 (+0x1c48, U::Crate 84b190) with X4's player: CrateOpenedEvent posted on
+ *             the player, the crate's wares into that player's inventory (player vfunc +0x1cb8), its money to the player's
+ *             faction, its data (collectibles) to the universe's player when that is the one given, then the crate
+ *             deactivates. The world changes and the possible reads a camera, so the click is this module's event (slot
+ *             1, a walking slot 2..N) and the apply runs neither the export nor the execute: on every client, slot k in
+ *             its own scope (its player is X4's player there: the wares go to THAT player's inventory, the money to the
+ *             player faction), the crate's vfunc 905 is called directly when the component's slot 905 is still X4's
+ *             84b190 (the crate kinds share it) and the crate still holds something (else: stale, nothing anywhere); the
+ *             distance was the clicking client's (its target system offered the action). Status crates=<applied>:<stale>.
+ *   lockbox   U::OpenLockboxAction (vtable 0x2ab9b30): its possible (364a30) reads only the world (a lockbox, class 0x3f,
+ *             ownerless, its locks list, within 500 m of X4's player) and its execute (364b00) opens it, 84dbb0(lockbox,
+ *             6, X4's player's controlled ship): the loot and the effect. So it is a bombs-like event: slot 1 through X4's
+ *             export at the apply, slot k through the same in its own scope (uics_slot_performs). Whether X4's distance and
+ *             controlled ship answer for slot k's player inside its scope is for a live run (else stale on every client).
  * Status UI_REPLAY rows: compslot=on:claimed:captured:refused:applied:stale:passed last=<class RVA of the last peek>
  * seat=<clicks of slots 2..N on their own seat>:<slot 1's seat applies with the check answered>:<as X4 has it>
  * instant=<PerformAction calls decided here> terminal=<claimed>:<menus opened by X4's own>:<spacesuit asked through
@@ -219,6 +263,22 @@ typedef struct {uint32_t klass;unsigned slots;const char *name;} uics_verdict_ro
 #define UICS_CLASS_AIRLOCK 0x2b45758u
 #define UICS_CLASS_CONTROL 0x2b45548u
 #define UICS_CLASS_TRANSPORTER 0x2b45a38u /* U::ActivateTransporterRoomAction: its execute opens the transporter menu */
+#define UICS_CLASS_WORKBENCH 0x2b45ba8u   /* U::ActivateInventoryWorkbenchAction: its execute opens the crafting menu (header, bench) */
+#define UICS_CLASS_MOD_BENCH 0x2b45af0u   /* U::ActivateWorkbenchAction: ShipConfigurationMenu (header, consoles) */
+#define UICS_CLASS_INVENTORY_CONSOLE 0x2b45320u   /* U::ActivateInventoryConsoleAction: InventoryTraderMenu */
+#define UICS_CLASS_MAP_CONSOLE 0x2b45490u   /* U::ActivateMapConsoleAction: MapMenu */
+#define UICS_CLASS_SHIP_CONSOLE 0x2b45c60u  /* U::ActivateShipConsoleAction: InteractMenu */
+#define UICS_CLASS_VENTURE_CONSOLE 0x2b45d18u   /* U::ActivateVentureConsoleAction: MapMenu (ventures) */
+#define UICS_CLASS_EDITOR_CONSOLE 0x2b453d8u    /* U::ActivateStationEditorConsoleAction: MapMenu (plots) */
+#define UICS_CLASS_INFO 0x2abd508u          /* U::InfoAction: MapMenu */
+#define UICS_CLASS_CONTAINER_TRADE 0x2ab9d58u   /* U::ContainerTradeAction: MapMenu (trade) */
+#define UICS_CLASS_CRATE 0x2b5b9d8u         /* U::OpenCrateAction (header, crate) */
+#define UICS_CLASS_LOCKBOX 0x2ab9b30u       /* U::OpenLockboxAction (header, lockbox) */
+#define UICS_CRATE_OPEN 0x84b190u           /* U::Crate::vfunc905: the crate opened for a player */
+#define UICS_CRATE_OPEN_SLOT 905u
+#define UICS_CRATE_WARES 0x288u             /* the crate's contents, as its possible reads them */
+#define UICS_CRATE_MONEY 0x290u
+#define UICS_CRATE_DATA 0x298u              /* begin, end */
 #define UICS_CLASS_TRANSPORT 0x2c49cb8u   /* U::TransportPlayerToTargetAction: the menu's command (slot 1's event) */
 #define UICS_CLASS_TELEPORT 0x2ba9890u    /* the event's class for TeleportPlayerTo (header, go to): U::TeleportEvent's vtable,
                                            * the event X4's TeleportTo posts; no action has it, so no peek can name it */
@@ -284,6 +344,9 @@ static int uics_is_bomb(uint32_t klass) {
 #define UICS_RECORD_SIZE 0x160u           /* a record: the hash of its connection's name at +8 (the order of the array) */
 #define UICS_RECORD_HASH 0x8u
 static int uics_is_part(uint32_t klass) {return klass==UICS_CLASS_TRIGGER || klass==UICS_CLASS_DOOR;}
+/* The events a slot 2..N captures beside its own seat, airlock and travel: X4's own perform at the apply in its scope (the
+ * bombs, the lockbox), or the crate's own apply; a crate on foot only. */
+static int uics_slot_performs(uint32_t klass) {return uics_is_bomb(klass) || klass==UICS_CLASS_LOCKBOX;}
 static int uics_parts_on,uics_parts_wanted=1,uics_parts_pinned;
 static const uics_verdict_row uics_verdicts[]={
     {UICS_CLASS_AIRLOCK,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"CycleAirlockAction"},
@@ -296,7 +359,9 @@ static const uics_verdict_row uics_verdicts[]={
     {UICS_CLASS_BOMB_DEFUSE,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"DefuseBombAction"},
     {UICS_CLASS_BOMB_DETACH,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"DetachBombAction"},
     {UICS_CLASS_TRIGGER,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"TriggerPartAction"},   /* a lift, a locker, a hatch (header, parts): */
-    {UICS_CLASS_DOOR,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"OpenDoorAction"}};        /* with native_gate_ui_compslot_parts */
+    {UICS_CLASS_DOOR,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"OpenDoorAction"},
+    {UICS_CLASS_CRATE,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"OpenCrateAction"},       /* (header, crate) */
+    {UICS_CLASS_LOCKBOX,UICS_SLOT_ONE|UICS_SLOT_OTHERS,"OpenLockboxAction"}};  /* (header, lockbox) */        /* with native_gate_ui_compslot_parts */
 #define UICS_VERDICTS (sizeof(uics_verdicts)/sizeof(*uics_verdicts))
 typedef struct {uint64_t component;const char *connection;} uics_slot_arg;
 typedef unsigned char (*uics_export_fn)(const uics_slot_arg *,uint32_t);
@@ -312,6 +377,7 @@ static int uics_ran;
 static volatile LONG64 uics_captured,uics_refused,uics_applied,uics_stale,uics_passed,uics_peeks,uics_faults;
 static uint32_t uics_last;
 static volatile LONG64 uics_scans;   /* menu clicks of the deep scan run as X4's own on this client (header, scan) */
+static volatile LONG64 uics_consoles;   /* benches and consoles used as X4's own on this client: their menu (header, bench, consoles) */
 static volatile LONG64 uics_seat_clicks,uics_instant,uics_menus,uics_transports,uics_travels;   /* travels: slot 1 to a place (not a spacesuit) */
 static unsigned uics_transport_index=UINT_MAX;   /* the guard's entry of TransportPlayerToTarget, when claimed */
 static int (*uics_lua_original)(void *L);         /* tests: in place of the guard's trampoline of PerformAction */
@@ -621,7 +687,8 @@ static int uics_capture(unsigned index,uint64_t *ret,uint64_t ok,uint64_t compon
         InterlockedIncrement64(&uics_other_seats);return uics_refuse(index,ret);
     }
     /* A slot 2..N: its ship's airlock class, or the transporter's command to a place (uics_transport_decide). */
-    if(pstk_capture_slot>=2 && klass!=UICS_CLASS_TRANSPORT && !uics_is_bomb(klass) && !(uics_is_part(klass) && pfslot_own_walking()) &&
+    if(pstk_capture_slot>=2 && klass!=UICS_CLASS_TRANSPORT && !uics_slot_performs(klass) &&
+       !((uics_is_part(klass) || klass==UICS_CLASS_CRATE) && pfslot_own_walking()) &&
        !uics_slot_airlock(pstk_capture_slot,klass,uirep_component(component_id))) return uics_refuse(index,ret);
     if(!length || length>UICS_NAME_MAX || action>255u) return uics_refuse(index,ret);
     unsigned char data[UIREP_REF+1+4+1+UICS_NAME_MAX];unsigned n=0;
@@ -653,6 +720,34 @@ static int uics_slot_terminal(unsigned k,uint32_t klass,const unsigned char *com
 /* An action this client's UI runs as X4's own (no event): the scan's start, whose only effect is the UI replay's StartScan
  * (header, scan). Any slot: the start's own tests decide at the apply. */
 static int uics_local_scan(unsigned k,uint32_t klass) {return klass==UICS_CLASS_SCAN && k>=1 && k<=PILOT_SLOTS;}
+/* The actions whose execute only opens a menu of this client's UI (header, bench, consoles): on_foot 1 for a console (slot 1,
+ * or a walking slot 2..N), 0 for any slot. */
+typedef struct {uint32_t klass;int on_foot;const char *name,*menu;} uics_menu_row;
+static const uics_menu_row uics_local_menus[]={
+    {UICS_CLASS_WORKBENCH,1,"ActivateInventoryWorkbenchAction","CraftingMenu"},
+    {UICS_CLASS_MOD_BENCH,1,"ActivateWorkbenchAction","ShipConfigurationMenu"},
+    {UICS_CLASS_INVENTORY_CONSOLE,1,"ActivateInventoryConsoleAction","InventoryTraderMenu"},
+    {UICS_CLASS_MAP_CONSOLE,1,"ActivateMapConsoleAction","MapMenu"},
+    {UICS_CLASS_SHIP_CONSOLE,1,"ActivateShipConsoleAction","InteractMenu"},
+    {UICS_CLASS_VENTURE_CONSOLE,1,"ActivateVentureConsoleAction","MapMenu"},
+    {UICS_CLASS_EDITOR_CONSOLE,1,"ActivateStationEditorConsoleAction","MapMenu"},
+    {UICS_CLASS_INFO,0,"InfoAction","MapMenu"},
+    {UICS_CLASS_CONTAINER_TRADE,0,"ContainerTradeAction","MapMenu"}};
+#define UICS_LOCAL_MENUS (sizeof(uics_local_menus)/sizeof(*uics_local_menus))
+static const uics_menu_row *uics_menu_row_of(uint32_t klass) {
+    for(unsigned i=0;i<UICS_LOCAL_MENUS;i++) if(uics_local_menus[i].klass==klass) return &uics_local_menus[i];
+    return NULL;
+}
+/* A bench or console whose menu this client may open (X4's own check of the action decides the rest, as at the terminal). */
+static int uics_local_workbench(unsigned k,uint32_t klass) {
+    const uics_menu_row *row=uics_menu_row_of(klass);
+    if(!row || k<1 || k>PILOT_SLOTS) return 0;
+    return k==1 || !row->on_foot || pfslot_own_walking();
+}
+/* The counter of an action run as X4's own on this client. */
+static volatile LONG64 *uics_local_counter(uint32_t klass) {
+    return klass==UICS_CLASS_HACK?&uics_hack_menus:klass==UICS_CLASS_SCAN?&uics_scans:uics_menu_row_of(klass)?&uics_consoles:&uics_menus;
+}
 static int uics_is_zone(unsigned char *component) {
     int zone=0;
     if(!component) return 0;
@@ -730,7 +825,7 @@ static int uics_action_decide(unsigned index,const uint64_t *frame,uint64_t *ret
         return uics_talk_click(pstk_capture_slot,pstk_capture_slot>=2 && pfslot_own_walking(),klass,uics_action(container,action,kind),details.component)?1:uics_refuse(index,ret);
     }
     if(klass==UICS_CLASS_HACK && !uics_hack_question(details.component,details.connection)) {uics_last=klass;return uics_refuse(index,ret);}
-    if(klass==UICS_CLASS_HACK || uics_local_scan(pstk_capture_slot,klass) ||
+    if(klass==UICS_CLASS_HACK || uics_local_scan(pstk_capture_slot,klass) || uics_local_workbench(pstk_capture_slot,klass) ||
        uics_slot_terminal(pstk_capture_slot,klass,uirep_component(details.component))) {   /* the menu or the scan's start: X4's own, this client's */
         int (*original)(void *)=uics_lua_original?uics_lua_original:(index<UIGUARD_MAX?(int(*)(void *))uiguard_tramp[index]:NULL);int results=0;
         uics_last=klass;
@@ -738,7 +833,7 @@ static int uics_action_decide(unsigned index,const uint64_t *frame,uint64_t *ret
         __try {results=original(L);}
         __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION?EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH) {fault=1;}
         if(fault) {InterlockedIncrement64(&uics_faults);return uics_refuse(index,ret);}
-        InterlockedIncrement64(klass==UICS_CLASS_HACK?&uics_hack_menus:klass==UICS_CLASS_SCAN?&uics_scans:&uics_menus);*ret=(uint64_t)(int64_t)results;return 1;
+        InterlockedIncrement64(uics_local_counter(klass));*ret=(uint64_t)(int64_t)results;return 1;
     }
     return uics_capture(index,ret,0,details.component,name,uics_name(details.connection,name),action,klass);
 }
@@ -835,12 +930,12 @@ static int uics_claim_decide(unsigned index,const uint64_t *frame,uint64_t *ret)
     InterlockedIncrement64(&uics_peeks);
     if(!uics_call(UICS_PEEK,slot.component,name,(uint32_t)action,0)) return uics_refuse(index,ret);
     if(uics_seen==UICS_CLASS_HACK && !uics_hack_question(slot.component,name)) {uics_last=uics_seen;return uics_refuse(index,ret);}
-    if(uics_seen==UICS_CLASS_HACK || uics_local_scan(pstk_capture_slot,uics_seen) ||
+    if(uics_seen==UICS_CLASS_HACK || uics_local_scan(pstk_capture_slot,uics_seen) || uics_local_workbench(pstk_capture_slot,uics_seen) ||
        uics_slot_terminal(pstk_capture_slot,uics_seen,uirep_component(slot.component))) {   /* the menu or the scan's start: X4's own, this client's */
         const uint32_t klass=uics_seen;
         uics_last=klass;
         if(!uics_call(UICS_PASS,slot.component,name,(uint32_t)action,0)) return uics_refuse(index,ret);
-        InterlockedIncrement64(klass==UICS_CLASS_HACK?&uics_hack_menus:klass==UICS_CLASS_SCAN?&uics_scans:&uics_menus);*ret=1;return 1;
+        InterlockedIncrement64(uics_local_counter(klass));*ret=1;return 1;
     }
     return uics_capture(index,ret,1,slot.component,name,length,(unsigned)action,uics_seen);
 }
@@ -884,6 +979,28 @@ static int uics_event_ok(unsigned slot,unsigned op,const unsigned char *data,uns
     return 1;
 }
 /* The apply: slot 1 canonical, slot k in its scope (uirep_run_native). */
+/* A crate opened by slot k (header, crate): its own vfunc 905 with slot k's player, slot 1 canonical, slot k while it walks in
+ * its own scope only. NULL opened, else why not (counted stale: nothing on any client). */
+static volatile LONG64 uics_crate_applied,uics_crate_stale;
+static void (*uics_crate_open_test)(unsigned char *crate,unsigned char *player);   /* tests: in place of X4's 84b190 */
+static const char *uics_crate_run(unsigned slot,unsigned char *crate) {
+    unsigned char *vtable=NULL,*open=NULL,*player=NULL,*data[2]={NULL,NULL};uint64_t wares=0,money=0;int fault=0;const char *why=NULL;
+    if(slot<1 || slot>PILOT_SLOTS || (slot>=2 && (pstk_scope_slot!=slot || !pfslot_walking_fpc(slot)))) why="scope";
+    else if(!crate || !pnat_base || !read_local(crate,&vtable,8) || !vtable || !read_local(vtable+8u*UICS_CRATE_OPEN_SLOT,&open,8) ||
+            open<pnat_base || X4RB(pnat_base,open)!=UICS_CRATE_OPEN) why="crate";   /* gone, or no crate now */
+    else if(!read_local(crate+UICS_CRATE_WARES,&wares,8) || !read_local(crate+UICS_CRATE_MONEY,&money,8) ||
+            !read_local(crate+UICS_CRATE_DATA,data,16) || (!wares && !money && data[0]==data[1])) why="empty";   /* opened before */
+    else if(!(player=uics_slot_player(slot))) why="player";
+    if(why) {InterlockedIncrement64(&uics_stale);InterlockedIncrement64(&uics_crate_stale);return why;}
+    __try {
+        if(uics_crate_open_test) uics_crate_open_test(crate,player);
+        else ((void (*)(unsigned char *,unsigned char *))(void *)open)(crate,player);
+    }
+    __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION?EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH) {fault=1;}
+    if(fault) {InterlockedIncrement64(&uics_faults);InterlockedIncrement64(&uics_crate_stale);return "fault";}
+    InterlockedIncrement64(&uics_applied);InterlockedIncrement64(&uics_crate_applied);
+    return NULL;
+}
 /* A placed bomb's action of slot k: X4's own perform as slot k's player, in its scope only (outside it: nothing anywhere). */
 static volatile LONG64 uics_bomb_applied,uics_bomb_stale;
 static int uics_bomb_run(unsigned slot,uint64_t runtime,const char *name,unsigned action,uint32_t klass,const char **why) {
@@ -931,7 +1048,8 @@ static int uics_run(unsigned slot,const unsigned char *data,const char **why) {
         InterlockedIncrement64(&uics_applied);
         return 1;
     }
-    if(slot>=2 && uics_is_bomb(klass)) return uics_bomb_run(slot,runtime,name,data[UIREP_REF],klass,why);
+    if(slot>=2 && uics_slot_performs(klass)) return uics_bomb_run(slot,runtime,name,data[UIREP_REF],klass,why);
+    if(klass==UICS_CLASS_CRATE) {(void)uics_crate_run(slot,component);return 1;}   /* (header, crate) */
     if(uics_is_part(klass)) {
         /* A part pressed (header, parts): slot 1 canonical, slot k while it walks, in its scope only (outside it: nothing). */
         /* Not X4's export: a part's action is its UI message's (the crosshair's), which the export's container does not
@@ -989,7 +1107,7 @@ static int uics_arm(void) {
     for(unsigned i=0;i<uiguard_count && i<UIGUARD_MAX;i++)
         if(uiguard_tab[i].kind==UIGUARD_FFI && uiguard_tab[i].name && !strcmp(uiguard_tab[i].name,"TransportPlayerToTarget")) {uics_transport_index=i;break;}
     if(uics_transport_index!=UINT_MAX && !uiguard_claim(uics_transport_index,uics_transport_decide)) uics_transport_index=UINT_MAX;
-    uics_menus=uics_transports=0;uics_scans=0;
+    uics_menus=uics_transports=0;uics_scans=0;uics_consoles=0;
     /* "Go to Ship" (header, go to). */
     uics_teleport_index=UINT_MAX;
     for(unsigned i=0;i<uiguard_count && i<UIGUARD_MAX;i++)
@@ -1005,7 +1123,7 @@ static int uics_arm(void) {
         for(unsigned i=0;i<uiguard_count && i<UIGUARD_MAX;i++)
             if(uiguard_tab[i].kind==UIGUARD_FFI && uiguard_tab[i].name && !strcmp(uiguard_tab[i].name,"StartControlPanelHack")) {uics_hack_index=i;break;}
     if(uics_hack_index!=UINT_MAX && !uiguard_claim(uics_hack_index,uics_hack_decide)) uics_hack_index=UINT_MAX;
-    uics_hack_menus=uics_hack_refused=uics_hack_captured=uics_hack_applied=uics_hack_stale=0;uics_bomb_applied=uics_bomb_stale=0;
+    uics_hack_menus=uics_hack_refused=uics_hack_captured=uics_hack_applied=uics_hack_stale=0;uics_bomb_applied=uics_bomb_stale=0;uics_crate_applied=uics_crate_stale=0;
     /* Slot 1's seat at the apply (header, crosshair). */
     uics_seat_pinned=pnat_base && hash_ok(X4B(pnat_base,UICS_CONTROL_POSSIBLE),UICS_CONTROL_POSSIBLE_SIZE,UICS_CONTROL_POSSIBLE_SHA) &&
         hash_ok(X4B(pnat_base,UICS_CONTROL_EXECUTE),UICS_CONTROL_EXECUTE_SIZE,UICS_CONTROL_EXECUTE_SHA);
@@ -1038,7 +1156,7 @@ static int uics_status(char *out,size_t capacity) {
         n+=snprintf(out+n,capacity-(size_t)n," goto=%d:%lld:%lld:%lld:%lld",
             uics_teleport_index<UIGUARD_MAX && uiguard_claimed[uics_teleport_index] && uiguard_claim_by[uics_teleport_index]==uics_teleport_decide,
             (long long)uics_goto_captured,(long long)uics_goto_refused,(long long)uics_goto_applied,(long long)uics_goto_stale);
-    if(n>0 && (size_t)n<capacity) n+=snprintf(out+n,capacity-(size_t)n," posts_aboard=%lld talk=%lld:%lld scans=%lld",(long long)uics_posts_aboard,(long long)uics_talks,(long long)uics_talks_taken,(long long)uics_scans);
+    if(n>0 && (size_t)n<capacity) n+=snprintf(out+n,capacity-(size_t)n," posts_aboard=%lld talk=%lld:%lld scans=%lld consoles=%lld crates=%lld:%lld",(long long)uics_posts_aboard,(long long)uics_talks,(long long)uics_talks_taken,(long long)uics_scans,(long long)uics_consoles,(long long)uics_crate_applied,(long long)uics_crate_stale);
     if(n>0 && (size_t)n<capacity) n+=snprintf(out+n,capacity-(size_t)n," parts=%d:%lld:%lld:%lld:%lld:%lld:%lld:%lld",uics_parts_on,(long long)uics_part_pressed,(long long)uics_part_toggled,
         (long long)uics_part_moving,(long long)uics_part_ended,(long long)uics_part_undocked,(long long)uics_part_none,(long long)uics_part_p1);
     return n>0 && (size_t)n<capacity?n:0;

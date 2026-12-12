@@ -74,6 +74,22 @@ class StateAndMarks(Base):
         self.assertFalse(netprep.running(state, now=now + netprep.STALE_S + 1, alive=alive))         # not written lately
         self.assertFalse(netprep.running({}, now=now))
 
+    def test_a_reused_pid_is_not_a_running_preparation_or_a_busy_launcher(self):
+        """12 Dec: a stored pid alone proves nothing (Windows reuses it): the state and the marks carry its stamp."""
+        now = time.time()
+        stamp = netprep.lobby.process_stamp(os.getpid())
+        state = {'state': 'running', 'pid': os.getpid(), 'updated': now, 'stamp': stamp}
+        self.assertTrue(netprep.running(state, now=now))
+        self.assertFalse(netprep.running(dict(state, stamp=dict(stamp, created=stamp['created'] + 1)), now=now))
+        netprep.mark_busy(self.kit, 'session', pid=os.getpid())
+        mark = netprep.busy_folder(self.kit) / f'{os.getpid()}.json'
+        self.assertEqual(json.loads(mark.read_text())['stamp'], stamp)
+        self.assertEqual(netprep.busy(self.kit, own=0), {os.getpid(): 'session'})
+        data = json.loads(mark.read_text())
+        mark.write_text(json.dumps(dict(data, stamp=dict(stamp, created=stamp['created'] + 1))))   # another process now
+        self.assertEqual(netprep.busy(self.kit, own=0), {})
+        self.assertFalse(mark.exists())
+
     def test_the_page_shows_the_preparation_while_it_runs(self):
         self.assertEqual(netprep.page_view(self.kit), ((), None))
         netprep.write_json(netprep.state_path(self.kit), {'state': 'running', 'pid': os.getpid(), 'updated': time.time(),

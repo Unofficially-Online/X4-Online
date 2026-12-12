@@ -590,8 +590,15 @@ def sort_x4s(x4s, lobbies):
 
 def lobby_starting(lobbies, alive=None):
     """True while a lobby of this X4 Online runs (its launcher's pid alive): a click a moment ago is still starting X4."""
-    alive = alive or python_alive
-    return any(record.get('launcher') and alive(record['launcher']) for record in lobbies)
+    return any(record.get('launcher') and launcher_alive(record, alive) for record in lobbies)
+
+
+def launcher_alive(record, alive=None):
+    """The launcher a lobby record names still runs: that very process (its creation time in the record's stamps;
+    an older record: a Python), not a pid Windows gave to another program since (12 Dec)."""
+    if alive is not None:
+        return alive(record['launcher'])
+    return lobby.record_alive(record, record['launcher'], images=('python',))
 
 
 FINISH_WAIT_S = 60     # a click waits this long at most for the last game's launcher to end
@@ -602,30 +609,10 @@ def lobby_finishing(lobbies, x4s, alive=None):
     """True while this X4 Online's lobbies that run are all only finishing: the launcher alive, every X4 it started gone
     (after Quit X4 it still writes the game's report). A lobby that started no X4 yet is starting, not finishing.
     x4s: x4_list()'s rows (pid, path, command)."""
-    alive = alive or python_alive
     running = {row[0] for row in x4s}
-    live = [record for record in lobbies if record.get('launcher') and alive(record['launcher'])]
+    live = [record for record in lobbies if record.get('launcher') and launcher_alive(record, alive)]
     return bool(live) and all(record.get('pids') and not any(pid in running for pid in record['pids'])
                               for record in live)
-
-
-def python_alive(pid):
-    """pid runs and is a Python (a lobby record left by a crash names a pid Windows may have given to anything since)."""
-    if not lobby.pid_alive(pid) or sys.platform != 'win32':
-        return False
-    kernel = ctypes.WinDLL('kernel32')
-    kernel.OpenProcess.restype, kernel.OpenProcess.argtypes = ctypes.c_void_p, [ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
-    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel.OpenProcess(0x1000, 0, int(pid))   # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return False
-    try:
-        buffer, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint(1024)
-        if not kernel.QueryFullProcessImageNameW(ctypes.c_void_p(handle), 0, buffer, ctypes.byref(size)):
-            return False
-        return os.path.basename(buffer.value).lower() in ('python.exe', 'pythonw.exe')
-    finally:
-        kernel.CloseHandle(ctypes.c_void_p(handle))
 
 
 def play_log(kit):

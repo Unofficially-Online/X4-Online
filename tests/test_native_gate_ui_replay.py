@@ -1392,7 +1392,7 @@ class OrderTests(unittest.TestCase):
                     self.assertEqual(world_a['s%d' % i], [{'what': 'Create:T:defence', 'params': 7, 'enabled': True}])
                 told = values(g.told)
                 self.assertNotIn('Multiplayer: too many orders at once, some were not sent - give them again for the rest.', told)
-                self.assertEqual(told, ['Multiplayer: giving %d orders ...' % g.AT] if g.AT >= 20 else [])
+                self.assertEqual(told, [])   # no notice on screen for a batch of any size
                 self.assertLessEqual(max(int(l.split('ships=')[1]) for l in values(g.logs) if 'UI_REPLAY_SPREAD' in l and 'ships=' in l), n)
 
     def test_a_whole_selection_follows_in_one_click_from_the_menu_and_from_the_map(self):
@@ -1412,7 +1412,7 @@ class OrderTests(unittest.TestCase):
                     self.assertTrue(all(w in ('RemoveAll:false', 'RemoveAll:map') for _, _, w in stream if w.startswith('RemoveAll')))
                     self.assertEqual(len([1 for _, _, w in stream if w.startswith('RemoveAll')]), n)
                     self.assertEqual(values(g.REFUSED), [])
-                    self.assertEqual(values(g.told), ['Multiplayer: giving %d orders ...' % g.AT] if g.AT >= 20 else [], (n, how))
+                    self.assertEqual(values(g.told), [], (n, how))
                     self.assertEqual((g.IM.clearOtherOrders, g.IM.priorityOrderMode, g.IM.componentSlot), (None, None, None))
 
     def test_follow_then_attack_then_remove_all_keep_their_order_per_ship(self):

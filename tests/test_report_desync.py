@@ -127,6 +127,75 @@ def inside(zip_path, name):
         return z.read(name).decode('utf-8')
 
 
+class KeptX4Sessions(unittest.TestCase):
+    """12 Dec (the owner's game on 0.26.5.6 rc1): an X4 kept open through resyncs in place writes every round into ONE log,
+    each round counting from tick 0; the host's desync record of a later round carried the round before's rows (the
+    window's head and its tick search started at byte 0). The window starts at this session's byte (Sources.live_from):
+    a three-session log, the desync of round 3 at tick 307: round 3's rows only (a marker row per session)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.log = self.root / '45852' / 'x4ls-c2.log'
+        self.log.parent.mkdir(parents=True)
+        self.starts = []
+        with open(self.log, 'w', encoding='utf-8', newline='\n') as out:
+            for round_ in (1, 2, 3):
+                out.flush()
+                self.starts.append(self.log.stat().st_size)
+                out.write(f'[General] SESSION_MARK round={round_}\n' + f'boot row round={round_}\n' * 50)
+                for tick in range(600):
+                    for n in range(30):
+                        out.write(f'[=ERROR=] [X4LAN] FRAME_TIMING tick={tick} part={n} round={round_} {"x" * 30}\n')
+
+    def rounds(self, text):
+        import re
+        return {int(r) for r in re.findall(r'round=(\d)', text)}
+
+    def test_the_window_of_round_3_holds_round_3_only(self):
+        text, info = report.log_window(self.log, 307, budget=256 * 1024, head=4096, block=16 * 1024,
+                                       session=self.starts[2])
+        self.assertEqual(self.rounds(text), {3})
+        self.assertIn('SESSION_MARK round=3', text)                       # the head: this session's start
+        self.assertIn("bytes of this X4's earlier sessions left out", text.split('\n', 2)[1])
+        self.assertLessEqual(info['first'], 307)
+        self.assertGreaterEqual(info['last'], 307)
+        self.assertGreaterEqual(info['start'], self.starts[2])
+
+    def test_without_the_sessions_start_the_window_is_round_1s(self):   # the bug of rc1
+        text, _info = report.log_window(self.log, 307, budget=256 * 1024, head=4096, block=16 * 1024)
+        self.assertIn(1, self.rounds(text))
+        self.assertNotIn('SESSION_MARK round=3', text)
+
+    def test_a_small_session_is_cut_to_this_session(self):
+        text, info = report.log_window(self.log, 307, budget=64 * report.MIB, session=self.starts[2])
+        self.assertTrue(info['whole'])
+        self.assertEqual(self.rounds(text), {3})
+        self.assertEqual(info['start'], self.starts[2])
+        text, info = report.log_window(self.log, 307, budget=64 * report.MIB, session=self.starts[1])
+        self.assertEqual(self.rounds(text), {2, 3})
+
+    def test_the_desync_record_of_round_3_carries_round_3s_rows(self):
+        local = self.root / '.local'
+        run = local / 'runs' / '20261212-030000-lobby2'
+        write(run / 'launcher.log', 'lobby: player 2 of 2\n')
+        name = 'client2/engine-output.log'
+        for live_from, wanted in (((name, self.starts[2]),), {3}), ((), None):
+            sources = report.Sources(local=local, runs=local / 'runs', current=run, live=((name, self.log),),
+                                     desync_tick=307, live_from=live_from)
+            out = self.root / f'd{len(live_from)}.zip'
+            report.collect_desync(sources, out, {'release': 'r1', 'game': 'g1', 'slot': 2, 'kind': 'desync'},
+                                  report.Scrubber(), 307)
+            text = inside(out, f'live/{name}')
+            if wanted:
+                self.assertEqual(self.rounds(text), wanted)
+                self.assertIn('SESSION_MARK round=3', text)
+                self.assertIn('tick=307 ', text)
+            else:
+                self.assertIn(1, self.rounds(text))                         # no live_from: the old reading
+
+
 class Parts(unittest.TestCase):
     """Two players' launchers at a desync at step 5000: the census agreed at 1800 and 3600; at 5400 slot 2's X4 has one
     object's motion other than slot 1's."""

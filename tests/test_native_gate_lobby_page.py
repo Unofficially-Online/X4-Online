@@ -152,10 +152,12 @@ HOSTING = ("{stamp = 5, phase = 'hosting', lines = {'Hosting'}, code = 'K7QX-3FN
 
 @unittest.skipUnless(LuaRuntime, 'needs lupa (LuaJIT)')
 class Page(unittest.TestCase):
-    def start(self, lobby='{netplay = true}', menu=STOCK, extra=''):
+    def start(self, lobby='{netplay = true}', menu=STOCK, extra='', guard=False):
         lua = LuaRuntime()
         lua.execute(menu + extra + '\nX4LAN_CONFIG = {enabled = false, lobby = ' + lobby + '}\n')
         lua.execute(LOBBY)
+        if not guard:   # the double-click guard (lobbyfix-1) off: these tests press buttons at one clock, without states between
+            lua.execute('X4LAN_LOBBY.SECOND_CLICK_S = 0; X4LAN_LOBBY.TAKEN_HOLD_S = 0')
         g = lua.globals()
         g.scripts.onUpdate()   # installs the entry
         return lua, g

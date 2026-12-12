@@ -128,6 +128,10 @@
  * pathing state, agent and model fields. For the Steering model class (MOTION_FLIGHT_VTABLE) the model's pointers
  * are zeroed in model_ext and flight= gives its avoidance cache (contact count, time) and constructor draws
  * (azimuth/polar bits), also as a digest group. */
+#ifndef SESSION_BUFFER   /* a build without lockstep_mem_count.h (the Linux gate, standalone tests): nothing given back */
+#define SESSION_BUFFER(var) ((void)0)
+#define SESSION_HEAP(var) ((void)0)
+#endif
 #define MOTION_WATCH_MAX 96u        /* 19 Nov: a wharf's zone held 48 S..XL ships at once (and 71 XS) */
 #define MOTION_WATCH_RING 16384u
 #define MOTION_WATCH_NAV_VTABLE 0x2c51158u /* U::NavigationController */
@@ -215,6 +219,7 @@ static int motion_watch_add(uint64_t saved) {
     if(!motion_watch_ring) {
         motion_watch_ring=VirtualAlloc(NULL,sizeof(motion_watch_row_t)*MOTION_WATCH_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
         if(!motion_watch_ring) return 0;
+        SESSION_BUFFER(motion_watch_ring);
     }
     motion_watch_saved[motion_watch_count]=saved;motion_watch_runtime[motion_watch_count]=0;motion_watch_agent[motion_watch_count]=NULL;
     ++motion_watch_count;motion_watch_armed=1;return 1;
@@ -236,6 +241,7 @@ static int motion_watch_zone_add(uint64_t saved) {
     if(!motion_watch_ring) {
         motion_watch_ring=VirtualAlloc(NULL,sizeof(motion_watch_row_t)*MOTION_WATCH_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
         if(!motion_watch_ring) return 0;
+        SESSION_BUFFER(motion_watch_ring);
     }
     motion_zone_saved[motion_zone_count++]=saved;motion_watch_armed=1;world_hash_member_note=motion_zone_note;return 1;
 }
@@ -1002,10 +1008,10 @@ static int motion_order_arm(void) {
     for(unsigned i=0;i<MOTION_EVENT_KINDS;i++) if(*(void**)(X4P(motion_event_kinds[i].vtable)+0x10)!=(void*)(X4P(motion_event_kinds[i].dispatch))) return 0;
     for(unsigned i=0;i<MOTION_ORDER_SITES;i++) if(motion_order_state(i)!=0) return 0;
     for(unsigned i=0;i<MOTION_TARGET_ENTRIES;i++) if(*(void**)(X4P(motion_target_entries[i]))!=(void*)(X4P(MOTION_TARGET_SET))) return 0;
-    if(!motion_order_ring) motion_order_ring=VirtualAlloc(NULL,sizeof(motion_order_row_t)*MOTION_ORDER_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
-    if(!motion_target_ring) motion_target_ring=VirtualAlloc(NULL,sizeof(motion_target_row_t)*MOTION_TARGET_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
-    if(!motion_event_ring) motion_event_ring=VirtualAlloc(NULL,sizeof(motion_event_row_t)*MOTION_EVENT_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
-    if(!motion_refresh_ring) motion_refresh_ring=VirtualAlloc(NULL,sizeof(motion_refresh_row_t)*MOTION_REFRESH_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!motion_order_ring) {motion_order_ring=VirtualAlloc(NULL,sizeof(motion_order_row_t)*MOTION_ORDER_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(motion_order_ring);}
+    if(!motion_target_ring) {motion_target_ring=VirtualAlloc(NULL,sizeof(motion_target_row_t)*MOTION_TARGET_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(motion_target_ring);}
+    if(!motion_event_ring) {motion_event_ring=VirtualAlloc(NULL,sizeof(motion_event_row_t)*MOTION_EVENT_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(motion_event_ring);}
+    if(!motion_refresh_ring) {motion_refresh_ring=VirtualAlloc(NULL,sizeof(motion_refresh_row_t)*MOTION_REFRESH_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(motion_refresh_ring);}
     if(!motion_order_stubs) motion_order_stubs=motion_order_page();
     if(!motion_order_ring || !motion_target_ring || !motion_event_ring || !motion_refresh_ring || !motion_order_stubs) return 0;
     DWORD old,ignored;if(!VirtualProtect(motion_order_stubs,0x1000,PAGE_READWRITE,&old)) return 0;
@@ -1214,7 +1220,7 @@ static int motion_door_arm(void) {
     if(!motion_watch_armed || stats.issued || GetCurrentThreadId()!=ui_thread || !motion_door_pins()) return 0;
     for(unsigned i=0;i<MOTION_DOOR_SITES;i++) if(motion_door_state(i)!=0) return 0;
     for(unsigned i=0;i<2;i++) if(*(void**)(X4P(MOTION_DOOR_VTABLE)+motion_door_slots[i]*8u)!=(void*)(X4P(motion_door_natives[i]))) return 0;
-    if(!motion_door_ring) motion_door_ring=VirtualAlloc(NULL,sizeof(motion_door_row_t)*MOTION_DOOR_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!motion_door_ring) {motion_door_ring=VirtualAlloc(NULL,sizeof(motion_door_row_t)*MOTION_DOOR_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(motion_door_ring);}
     if(!motion_door_stubs) motion_door_stubs=motion_door_page();
     if(!motion_door_ring || !motion_door_stubs) return 0;
     DWORD old,ignored;if(!VirtualProtect(motion_door_stubs,0x1000,PAGE_READWRITE,&old)) return 0;
@@ -1427,7 +1433,7 @@ static void motion_spline_end(void *model,spline_watch_t *w) {
 static int motion_spline_arm(void) {
     if(motion_spline_armed) return 1;
     if(!motion_watch_armed || !spline_installed || stats.issued || GetCurrentThreadId()!=ui_thread) return 0;
-    if(!motion_spline_ring) motion_spline_ring=VirtualAlloc(NULL,sizeof(motion_spline_row_t)*MOTION_SPLINE_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!motion_spline_ring) {motion_spline_ring=VirtualAlloc(NULL,sizeof(motion_spline_row_t)*MOTION_SPLINE_RING,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);SESSION_BUFFER(motion_spline_ring);}
     if(!motion_spline_ring) return 0;
     motion_spline_armed=1;return 1;
 }

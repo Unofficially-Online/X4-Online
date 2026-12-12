@@ -780,9 +780,109 @@ def pid_alive(pid):
     return bool(known) and code.value == 259   # STILL_ACTIVE
 
 
+def process_identity(pid):
+    """(creation time, image file name in lower case) of a running process, None when no process has this pid. A
+    stored pid alone proves nothing: Windows gives an ended process's pid to the next one (12 Dec: a lane's record
+    named launcher pid 28784, by then an unrelated console host's). The creation time is the process's own
+    (GetProcessTimes; /proc's start time elsewhere); 0 / '' when it cannot be read."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if os.name != 'nt':
+        if not pid_alive(pid):
+            return None
+        try:
+            stat = Path(f'/proc/{pid}/stat').read_text()
+            created = int(stat[stat.rindex(')') + 2:].split()[19])
+            image = Path(f'/proc/{pid}/comm').read_text().strip().lower()
+        except (OSError, ValueError, IndexError):
+            created, image = 0, ''
+        return created, image
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.restype, kernel.OpenProcess.argtypes = ctypes.c_void_p, [ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
+    kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint)]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenProcess(0x1000, 0, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = ctypes.c_ulong()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:   # STILL_ACTIVE
+            return None
+        times = [wintypes.FILETIME() for _ in range(4)]
+        created = 0
+        if kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        buffer, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint(1024)
+        image = os.path.basename(buffer.value).lower() if kernel.QueryFullProcessImageNameW(
+            handle, 0, buffer, ctypes.byref(size)) else ''
+        return created, image
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def process_stamp(pid):
+    """What a record keeps of one of its processes beside the pid: {'created', 'image'} (None: not running)."""
+    found = process_identity(pid)
+    return None if found is None else {'created': found[0], 'image': found[1]}
+
+
+def stamp_pid(record, pid):
+    """Note pid's creation time and image in record['stamps'] (a lobby / session record of its own processes)."""
+    stamp = process_stamp(pid)
+    if stamp is not None:
+        record.setdefault('stamps', {})[str(pid)] = stamp
+    return record
+
+
+# an old record without stamps: a pid counts only when its process is one of these (our launcher's Python, an X4)
+OUR_IMAGES = ('python', 'x4')
+
+
+def same_process(pid, stamp, images=OUR_IMAGES):
+    """True when pid runs and is the process a record noted: its creation time (and image) match the stamp. A record
+    from before the stamps (no stamp): the pid and an image name starting with one of images; never the pid alone."""
+    found = process_identity(pid)
+    if found is None:
+        return False
+    created, image = found
+    if isinstance(stamp, dict) and stamp.get('created'):
+        return created == stamp['created'] and (not stamp.get('image') or not image or image == stamp['image'])
+    return bool(image) and image.startswith(tuple(images))
+
+
+def record_alive(record, pid, images=OUR_IMAGES):
+    """same_process for a pid of a record (its 'stamps')."""
+    stamps = record.get('stamps') if isinstance(record.get('stamps'), dict) else {}
+    return same_process(pid, stamps.get(str(pid)), images)
+
+
+def launcher_record(run_dir, views=()):
+    """A lane's lobby record (lobby-<lane>.json): this launcher's pid with its stamp (creation time and image), so that
+    lane_in_use never takes a pid Windows gave to another program since for this launcher (12 Dec)."""
+    record = {'run': str(run_dir), 'views': [str(view) for view in views], 'pids': [], 'relay_pid': None,
+              'launcher': os.getpid()}
+    return stamp_pid(record, os.getpid())
+
+
+def launcher_alive(record):
+    """True while the launcher a record names runs and is that very process (record_alive)."""
+    pid = record.get('launcher')
+    return bool(pid) and record_alive(record, pid)
+
+
 def lane_in_use(state, lane, log=print):
-    """True while a lobby of this lane is running. What an ended launcher left behind (a crash, a closed console) is
-    cleared: its view, its staged snapshot and its record, so the next start works without anyone deleting files."""
+    """True while a lobby of this lane is running: a process its record names runs and is that very process (its
+    creation time; an older record: its image), not just a pid Windows gave to another program since. What an ended
+    launcher left behind (a crash, a closed console) is cleared: its view, its staged snapshot and its record, so the
+    next start works without anyone deleting files."""
     state_file = Path(state) / f'lobby-{lane}.json'
     if not state_file.exists():
         return False
@@ -790,8 +890,15 @@ def lane_in_use(state, lane, log=print):
         record = json.loads(state_file.read_text())
     except ValueError:
         record = {}
-    if any(pid_alive(pid) for pid in [*record.get('pids', []), record.get('launcher')] if pid):
+    if not isinstance(record, dict):
+        record = {}
+    pids = [pid for pid in [*record.get('pids', []), record.get('launcher')] if pid]
+    if any(record_alive(record, pid) for pid in pids):
         return True
+    reused = [pid for pid in pids if process_identity(pid) is not None]
+    if reused:
+        log(f'lobby: lane {lane}\'s record names a process that is gone (its pid {", ".join(map(str, reused))} now '
+            'belongs to another program): record cleared')
     for view in record.get('views', []):
         if Path(view).exists():
             game.remove_view_unless_held(view, log)
@@ -885,7 +992,7 @@ def lobby_run(o: LobbyOptions, log=print):
                            stall_drop_ms=1000 * o.stall_drop, close_when_over=o.close_when_over, port=o.port,
                            adaptive=session.adaptive_window(o.overlay), own_window=own_settings(o) is not None)
     o.state.mkdir(parents=True, exist_ok=True)
-    record = {'run': str(run_dir), 'views': [str(view)], 'pids': [], 'relay_pid': None, 'launcher': os.getpid()}
+    record = launcher_record(run_dir, [view])   # the pid with its stamp: a reused pid is not this launcher
     state_file.write_text(json.dumps(record, indent=2) + '\n')
     proc = relay = relay_log = host = peer = None
     result = {'outcome': 'failed'}
@@ -914,6 +1021,7 @@ def lobby_run(o: LobbyOptions, log=print):
                                 env=steam.client_environment())
         session.full_speed(proc)
         record['pids'].append(proc.pid)
+        stamp_pid(record, proc.pid)
         state_file.write_text(json.dumps(record, indent=2) + '\n')
         log(f'lobby: X4 pid {proc.pid}, profile {profile_id}, view {view}; choose Multiplayer in its main menu')
         session.wait_for_log(profile.profile_dir(profile_id) / f'x4ls-c{o.lane}.log', 'Entering startmenu', proc, 240)

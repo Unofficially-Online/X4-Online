@@ -209,9 +209,25 @@ function K.applied(S,p,slot,seen)
    map.updatePlotData(p.env.ConvertStringTo64Bit(plot),true)
    map.refreshInfoFrame()
   end)
+  K.plot_row(p,slot,plot,map,'selected')
  elseif map and map.infoTableMode=='plots' and (plot or other) and type(map.refreshInfoFrame)=='function' then
   map.over=true      -- the stock map's own "draw the info frame again" flag (updatePlotData sets it)
  end
+ if own and plot and not (map and plot~='0' and map.mode=='selectbuildlocation') then
+  K.plot_row(p,slot,plot,map,plot=='0' and 'no_plot' or not map and 'no_map' or 'mode_'..tostring(map.mode))
+ end
+end
+-- The clicking client's row after its own new plot landed (a report of 12 Dec 2026: player 2 could not click the
+-- Buy licence button, while the host's log held no row of that player's plot menu): every input of the stock map's
+-- "Buy licence" button (menu_map.lua: active = placed and not fullypaid and isinownedspace and affordable) as this client's
+-- menu holds it, and the wallet the menu compares. Log only: nothing reaches the game.
+function K.plot_row(p,slot,plot,map,how)
+ if not p.log then return end
+ local d=map and type(map.plotData)=='table' and map.plotData or {}
+ local money=p.env and p.env.GetPlayerMoney and select(2,pcall(p.env.GetPlayerMoney))
+ p.log(string.format('UI_BUILD_PLOT slot=%d plot=%s how=%s component=%s placed=%s fullypaid=%s owned_space=%s affordable=%s price=%s money=%s',
+  slot,tostring(plot),how,tostring(d.component),tostring(d.placed),tostring(d.fullypaid),tostring(d.isinownedspace),
+  tostring(d.affordable),tostring(d.price),tostring(money)))
 end
 -- The station menu's reload of the plan after a commit (K.applied; the game of 7 Dec 2026: station building went wrong).
 -- The stock menu reloads 0.1 s after its Confirm (menu.updatePlan: ShowConstructionMap(holomap, station, "", false), the
